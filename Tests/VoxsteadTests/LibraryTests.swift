@@ -3,6 +3,17 @@ import Testing
 @testable import Voxstead
 
 struct LibraryTests {
+    @Test func delayedAutosaveCannotOverwriteNewerLibraryState() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = LibraryFile(url: folder.appending(path: "library.json"))
+        let writer = LibraryWriter(file: file)
+        let current = WorkspaceDocument(sessions: [.init(kind: .meeting, title: "Latest")])
+        try writer.save(current, revision: 2)
+        try await writer.saveInBackground(.init(), revision: 1)
+        #expect(try file.load().sessions.map(\.title) == ["Latest"])
+    }
+
     @Test @MainActor func corruptLibraryPreventsCaptureWithoutOverwritingData() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

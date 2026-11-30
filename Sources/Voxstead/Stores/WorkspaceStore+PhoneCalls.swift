@@ -19,26 +19,15 @@ extension WorkspaceStore {
         return autoReplyProviderID == provider.id
     }
 
-    func showLiveReply(_ reply: ReplySuggestion?) {
-        liveReply = reply
-    }
-
     func startPhoneTurnTracking(phaseStart: Double, separateInputs: Bool) -> PhoneSpeakerStream? {
         stopPhoneTurnTracking()
         phoneTurns = PhoneCallTurns(phaseStart: phaseStart, separateInputs: separateInputs)
-        liveReply = nil
+        showLiveReply(nil)
+        liveReplyError = nil
         phoneWords = [:]
         lastMacPhoneReplyRequest = nil
         if separateInputs {
             phoneVoiceStatus = .separateInputs
-            phoneTurnTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(150)) }
-                    catch { return }
-                    guard let self else { return }
-                    if self.autoRepliesEnabled { self.considerPhoneReply() }
-                }
-            }
             return nil
         }
         phoneVoiceStatus = .loading
@@ -55,21 +44,19 @@ extension WorkspaceStore {
             } catch {
                 guard let self, !Task.isCancelled, self.phoneTurnGeneration == generation else { return }
                 self.phoneVoiceStatus = .unavailable
-                if self.automaticReplyInProgress { self.cancelModel() }
+                if self.automaticReplyInProgress { self.cancelLiveReply() }
             }
         }
         return stream
     }
 
     func stopPhoneTurnTracking() {
-        pendingReplyTurn = nil
-        meetingReplyTask?.cancel()
-        meetingReplyTask = nil
+        cancelPendingMeetingReply()
         lastMeetingReplyTurn.removeAll()
         phoneTurnTask?.cancel()
         phoneTurnTask = nil
         phoneTurnGeneration = nil
-        if automaticReplyInProgress { cancelModel() }
+        cancelLiveReply()
     }
 
     private func phoneSpeakerReady(generation: UUID) {
@@ -88,17 +75,20 @@ extension WorkspaceStore {
         autoReplyProviderID = enabled ? selectedProvider?.id : nil
         phoneTurns.markRequested(through: phoneTurns.speakers.through)
         lastMacPhoneReplyRequest = .now
-        pendingReplyTurn = nil
-        meetingReplyTask?.cancel()
-        if !enabled && automaticReplyInProgress { cancelModel() }
+        cancelPendingMeetingReply()
+        if phoneTurns.separateInputs {
+            phoneTurnTask?.cancel()
+            phoneTurnTask = nil
+        }
+        if enabled { liveReplyError = nil }
+        if !enabled && automaticReplyInProgress { cancelLiveReply() }
     }
 
     func identifyPhoneVoice(_ speech: TranscriptSegment) {
         guard captureReady, phoneVoiceStatus == .ready, let slot = phoneTurns.slot(for: speech) else { return }
-        if automaticReplyInProgress { cancelModel() }
-        liveReply = nil
-        pendingReplyTurn = nil
-        meetingReplyTask?.cancel()
+        if automaticReplyInProgress { cancelLiveReply() }
+        showLiveReply(nil)
+        cancelPendingMeetingReply()
         phoneTurns.identifySelf(as: slot)
         if let id = activeMeeting?.id {
             // Name recent lines once the user maps the local diarizer's voice slot.
@@ -117,10 +107,8 @@ extension WorkspaceStore {
 
     private func userStartedSpeaking() {
         guard automaticReplyInProgress else { return }
-        if !answerPreview.isEmpty {
-            showLiveReply(ReplySuggestion(sentence: answerPreview, meaning: nil))
-        }
-        cancelModel()
+        keepLiveReplyPreview()
+        cancelLiveReply()
     }
 
     func considerPhoneReply() {
@@ -135,37 +123,63 @@ extension WorkspaceStore {
             userStartedSpeaking()
             return
         }
-        guard autoRepliesEnabled, runningID == nil, !isQuitting,
+        if let caller = phoneTurns.callerSlot, phoneTurns.slot(for: latest) == caller {
+            invalidateLiveReply(for: latest, final: false)
+        }
+        guard autoRepliesEnabled, !generatingLiveReply, !isQuitting,
               let turn = phoneTurns.replyOpportunity(for: latest) else { return }
         phoneTurns.markRequested(through: turn.end, from: turn.start)
-        requestPhoneReply(meeting, automatically: true)
+        requestPhoneReply(meeting, automatically: true, passage: latest)
     }
 
     private func considerMacAudioPhoneReply(_ meeting: VoiceSession) {
-        let micSpeech = phoneTurns.lastMicTranscriptUpdate
-        if let micSpeech, let request = lastMacPhoneReplyRequest, micSpeech > request {
+        if let turn = liveReplyRun?.turn, phoneTurns.microphoneSpoke(after: turn) {
             userStartedSpeaking()
         }
-        guard autoRepliesEnabled, runningID == nil, !isQuitting,
+        let now = ContinuousClock.now
+        guard autoRepliesEnabled, !generatingLiveReply, !isQuitting,
+              let signal = captureLastSignal(for: .system),
               let latest = recentPhoneSpeech.last(where: { $0.source == .system }),
               let turn = phoneTurns.macAudioReplyOpportunity(
-                for: latest, now: .now, lastMacSignal: captureLastSignal(for: .system),
-                lastMicSignal: micSpeech, enabledSince: lastMacPhoneReplyRequest
+                for: latest, now: max(now, signal + PhoneCallTurns.macAudioSilence), lastMacSignal: signal,
+                enabledSince: lastMacPhoneReplyRequest
               ) else { return }
+        let silenceDeadline = signal + PhoneCallTurns.macAudioSilence
+        if now < silenceDeadline {
+            if phoneTurnTask == nil {
+                phoneTurnTask = Task { [weak self] in
+                    do { try await Task.sleep(until: silenceDeadline, clock: .continuous) }
+                    catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    self.phoneTurnTask = nil
+                    self.considerPhoneReply()
+                }
+            }
+            return
+        }
         phoneTurns.markRequested(through: turn.upperBound, from: turn.lowerBound)
         lastMacPhoneReplyRequest = .now
-        requestPhoneReply(meeting, automatically: true, recognizedAt: phoneTurns.lastMacTranscriptUpdate)
+        requestPhoneReply(meeting, automatically: true, passage: latest, recognizedAt: phoneTurns.lastMacTranscriptUpdate)
     }
 
     func requestPhoneReply(_ meeting: VoiceSession, automatically: Bool = false, focus: PhoneReplyFocus = .respond,
+                           passage: TranscriptSegment? = nil,
                            recognizedAt: ContinuousClock.Instant? = nil) {
+        guard captureID == meeting.id, !manualReplyInProgress else { return }
         if !automatically {
             let turn = phoneTurns.speakers.latest
             phoneTurns.markRequested(through: turn?.end ?? phoneTurns.speakers.through, from: turn?.start)
             if phoneTurns.separateInputs { lastMacPhoneReplyRequest = .now }
         }
-        let language = meetingLanguage.flatMap { Locale(identifier: "en").localizedString(forIdentifier: $0) }
-        let request = LiveMeetingRequest(action: .suggest, speechLanguage: language, phoneCall: true,
+        let target: TranscriptSegment?
+        if case .simplify = focus {
+            target = nil
+        } else {
+            target = passage ?? recentPhoneSpeech.last(where: { $0.speaker == "Caller" })
+                ?? latestReplyPassage(recentPhoneSpeech)
+        }
+        let language = recognitionLanguageName(for: target?.source)
+        let request = LiveMeetingRequest(action: .suggest, passage: target, speechLanguage: language, phoneCall: true,
                                          automaticReply: automatically, phoneReplyFocus: focus)
         ask(session: meeting, prompt: request.action.title, useTools: false, brief: true, liveRequest: request,
             recognizedAt: recognizedAt)

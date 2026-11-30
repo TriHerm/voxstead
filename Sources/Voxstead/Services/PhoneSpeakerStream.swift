@@ -3,6 +3,32 @@ import FluidAudio
 import Foundation
 import Synchronization
 
+private actor PhoneSpeakerModel {
+    static let shared = PhoneSpeakerModel()
+    static var configuration: SortformerConfig {
+        var config = SortformerConfig.fastV2_1
+        config.precision = .palettized
+        return config
+    }
+
+    private var prepared = false
+    private var warming: Task<Void, Error>?
+
+    func prepare() async throws {
+        if prepared { return }
+        if let warming { return try await warming.value }
+        let task = Task.detached(priority: .userInitiated) {
+            _ = try await SortformerModels.loadFromHuggingFace(config: Self.configuration)
+        }
+        warming = task
+        defer { warming = nil }
+        try await task.value
+        prepared = true
+    }
+
+    func waitForPreparation() async throws { try await warming?.value }
+}
+
 /// Each slot is scoped to this recording phase. The user assigns their own role in the live panel.
 struct PhoneVoiceSpan: Equatable, Sendable {
     let slot: Int
@@ -84,17 +110,22 @@ final class PhoneSpeakerStream: Sendable {
 
     func finish() { input.finish() }
 
+    static func prepareModel() async throws {
+        try await PhoneSpeakerModel.shared.prepare()
+    }
+
     // A dedicated worker owns the diarizer and its mutable Core ML buffers for this phase.
     nonisolated func detect(
         onReady: @Sendable () async -> Void,
         onUpdate: @Sendable (PhoneSpeakerSnapshot) async -> Void
     ) async throws {
-        var config = SortformerConfig.fastV2_1
-        config.precision = .palettized
+        let config = PhoneSpeakerModel.configuration
         var timelineConfig = DiarizerTimelineConfig.default(
             numSpeakers: config.numSpeakers, frameDurationSeconds: config.frameDurationSeconds
         )
         timelineConfig.maxStoredFrames = 750
+        try await PhoneSpeakerModel.shared.waitForPreparation()
+        try Task.checkCancellation()
         let models = try await SortformerModels.loadFromHuggingFace(config: config)
         try Task.checkCancellation()
         let diarizer = SortformerDiarizer(config: config, timelineConfig: timelineConfig)

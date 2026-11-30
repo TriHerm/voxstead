@@ -278,6 +278,13 @@ private struct ProviderEditor: View {
                     .disabled(test != nil || cleanProfile.endpoint.isEmpty || (profile.kind.requiresKey && cleanKey.isEmpty))
                 Text(profile.kind == .ollama ? "Use the name of a model installed in Ollama. Keep Ollama running while using AI features." : "Use a model ID available in your provider account. Your key is stored in macOS Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
+                if cleanProfile.canPrepareLocalModel {
+                    Toggle("Reduce reasoning for live replies", isOn: Binding(
+                        get: { profile.lowerReasoningForLiveReplies ?? false },
+                        set: { profile.lowerReasoningForLiveReplies = $0 }
+                    ))
+                    .help("If supported, Ollama starts writing the reply sooner. Other AI actions use the model’s default.")
+                }
                 DisclosureGroup("Advanced") {
                     TextField("Display name", text: $profile.name)
                     TextField("API base URL", text: $profile.endpoint)

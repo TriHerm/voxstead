@@ -17,6 +17,20 @@ private final class TapInvocation: @unchecked Sendable {
 }
 
 struct AudioCaptureTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXSTEAD_TEST_AUDIO_ES"] != nil
+                   && ProcessInfo.processInfo.environment["VOXSTEAD_TEST_AUDIO"] != nil))
+    @MainActor func englishAndSpanishCaptureAssetsRecognizeTheirOwnAudio() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let english = try #require(environment["VOXSTEAD_TEST_AUDIO"])
+        let spanish = try #require(environment["VOXSTEAD_TEST_AUDIO_ES"])
+        async let englishSpeech = SpeechCapture.transcribeFile(URL(fileURLWithPath: english), locale: Locale(identifier: "en-US"))
+        async let spanishSpeech = SpeechCapture.transcribeFile(URL(fileURLWithPath: spanish), locale: Locale(identifier: "es-MX"))
+        let (englishSegments, spanishSegments) = try await (englishSpeech, spanishSpeech)
+        #expect(englishSegments.map(\.text).joined(separator: " ").localizedCaseInsensitiveContains("Tuesday"))
+        #expect(spanishSegments.map(\.text).joined(separator: " ").localizedCaseInsensitiveContains("presupuesto"))
+        #expect(spanishSegments.map(\.text).joined(separator: " ").localizedCaseInsensitiveContains("viernes"))
+    }
+
     @Test @MainActor func macAudioStartupDistinguishesPermissionFromDeviceFailure() {
         let denied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
         #expect(SpeechCapture.macAudioStartIssue(denied).message.contains("Privacy & Security"))

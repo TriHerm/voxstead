@@ -8,14 +8,18 @@ final class LiveReplyTiming {
     private static let logger = Logger(subsystem: "labs.triherm.voxstead", category: "LiveReplyTiming")
 
     private let recognizedAt: ContinuousClock.Instant?
+    private let estimatedAudioEnd: ContinuousClock.Instant?
     private let startedAt = ContinuousClock.now
     private let mode: String
     private let trigger: String
     var requestedAt: ContinuousClock.Instant?
     var replyReadyAt: ContinuousClock.Instant?
+    var timedOut = false
 
-    init(request: LiveMeetingRequest, recognizedAt: ContinuousClock.Instant?) {
+    init(request: LiveMeetingRequest, recognizedAt: ContinuousClock.Instant?,
+         estimatedAudioEnd: ContinuousClock.Instant?) {
         self.recognizedAt = recognizedAt
+        self.estimatedAudioEnd = estimatedAudioEnd
         mode = request.phoneCall ? "call" : "meeting"
         trigger = request.automaticReply ? "automatic" : "manual"
     }
@@ -26,8 +30,10 @@ final class LiveReplyTiming {
         let preparation = Self.elapsed(from: startedAt, to: requestedAt)
         let response = Self.elapsed(from: requestedAt, to: replyReadyAt)
         let total = Self.elapsed(from: recognizedAt ?? startedAt, to: replyReadyAt)
+        let audioToReply = Self.elapsed(from: estimatedAudioEnd, to: replyReadyAt)
         let finished = Self.elapsed(from: startedAt, to: now)
-        Self.logger.notice("mode=\(self.mode, privacy: .public) trigger=\(self.trigger, privacy: .public) outcome=\(outcome, privacy: .public) scheduling_ms=\(scheduling, privacy: .public) preparation_ms=\(preparation, privacy: .public) response_to_reply_ms=\(response, privacy: .public) time_to_reply_ms=\(total, privacy: .public) job_ms=\(finished, privacy: .public)")
+        let result = timedOut ? "timed_out" : outcome
+        Self.logger.notice("mode=\(self.mode, privacy: .public) trigger=\(self.trigger, privacy: .public) outcome=\(result, privacy: .public) scheduling_ms=\(scheduling, privacy: .public) preparation_ms=\(preparation, privacy: .public) response_to_reply_ms=\(response, privacy: .public) time_to_reply_ms=\(total, privacy: .public) estimated_audio_end_to_reply_ms=\(audioToReply, privacy: .public) job_ms=\(finished, privacy: .public)")
     }
 
     private static func elapsed(from start: ContinuousClock.Instant?, to end: ContinuousClock.Instant?) -> String {

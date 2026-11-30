@@ -175,7 +175,7 @@ struct SessionView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(store.generatingLiveReply ? "Preparing a reply…" : "Suggested reply")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text(store.generatingLiveReply && !store.answerPreview.isEmpty ? store.answerPreview :
+                            Text(store.generatingLiveReply && !store.liveReplyPreview.isEmpty ? store.liveReplyPreview :
                                     (store.liveReply?.sentence ?? "")).textSelection(.enabled)
                             if !store.generatingLiveReply, session.meeting?.assistance?.showsReplyMeaning == true,
                                let meaning = store.liveReply?.meaning {

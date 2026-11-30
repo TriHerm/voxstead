@@ -25,14 +25,51 @@ actor ModelClient {
     private let key: String
     private let session: URLSession
     private let onPreview: (@MainActor @Sendable (String) -> Void)?
+    private let liveReply: Bool
     private var messages: [[String: Any]] = []
 
     init(profile: ProviderProfile, key: String, session: URLSession? = nil,
-         onPreview: (@MainActor @Sendable (String) -> Void)? = nil) {
+         liveReply: Bool = false, onPreview: (@MainActor @Sendable (String) -> Void)? = nil) {
         self.profile = profile
         self.key = key
         self.onPreview = onPreview
+        self.liveReply = liveReply
         self.session = session ?? Self.makeSession()
+    }
+
+    func prepareLocalOllamaModel() async throws {
+        guard profile.canPrepareLocalModel, let root = profile.localOllamaRoot else {
+            throw WorkspaceError("Choose an installed model on a local Ollama connection.")
+        }
+        let model = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let details = try await ollamaPreparationRequest(root.appending(path: "api/show"), body: ["model": model],
+                                                         timeout: 8)
+        guard (details["remote_model"] as? String ?? "").isEmpty, (details["remote_host"] as? String ?? "").isEmpty,
+              (details["capabilities"] as? [String])?.contains("completion") ?? true else {
+            throw WorkspaceError("Only locally installed chat models can be prepared.")
+        }
+        try Task.checkCancellation()
+        let result = try await ollamaPreparationRequest(root.appending(path: "api/generate"),
+            body: ["model": model, "stream": false, "keep_alive": "5m"], timeout: 45)
+        guard result["done"] as? Bool == true else { throw WorkspaceError("Ollama did not finish preparing the model.") }
+    }
+
+    private func ollamaPreparationRequest(_ url: URL, body: [String: Any], timeout: TimeInterval) async throws -> [String: Any] {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw WorkspaceError("Ollama did not respond.") }
+        if http.statusCode == 404 { throw WorkspaceError("Install the model in Ollama, then try again.") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw WorkspaceError("Ollama could not prepare this local model (HTTP \(http.statusCode)).")
+        }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw WorkspaceError("Ollama returned an unexpected format.")
+        }
+        return object
     }
 
     private static func makeSession() -> URLSession {
@@ -136,11 +173,12 @@ actor ModelClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["model": profile.model]
+        let streamLiveReply = tools.isEmpty && onPreview != nil
         if anthropic {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             body["system"] = system
-            body["max_tokens"] = 4096
+            body["max_tokens"] = streamLiveReply ? 640 : 4096
             body["messages"] = messages
         } else {
             if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
@@ -158,6 +196,32 @@ actor ModelClient {
             }
         }
 
+        if streamLiveReply, let onPreview {
+            var streamingRequest = request
+            body["stream"] = true
+            streamingRequest.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+            if liveReply, profile.canPrepareLocalModel, profile.lowerReasoningForLiveReplies == true {
+                body["reasoning_effort"] = "none"
+                streamingRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+                do {
+                    if let output = try await sendLiveStream(streamingRequest, anthropic: anthropic,
+                                                            allowsReasoningFallback: true, onPreview: onPreview) {
+                        return output
+                    }
+                    body.removeValue(forKey: "stream")
+                } catch is UnsupportedLiveReasoning {
+                    // This server rejected the optional setting before sending any answer.
+                }
+                body.removeValue(forKey: "reasoning_effort")
+            }
+            if body["stream"] != nil {
+                streamingRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
+                if let output = try await sendLiveStream(streamingRequest, anthropic: anthropic, onPreview: onPreview) {
+                    return output
+                }
+            }
+            body.removeValue(forKey: "stream")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else {
@@ -166,12 +230,79 @@ actor ModelClient {
         guard (200..<300).contains(status) else {
             throw WorkspaceError(Self.failureMessage(status: status, provider: profile.name))
         }
+        return try parseModelBody(data, anthropic: anthropic)
+    }
+
+    private struct UnsupportedLiveReasoning: Error {}
+
+    private func parseModelBody(_ data: Data, anthropic: Bool) throws -> ModelReply {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw WorkspaceError("The provider returned an unexpected format.")
         }
         let output = try anthropic ? parseAnthropic(object) : parseCompatible(object)
         if output.text.isEmpty && output.calls.isEmpty { throw WorkspaceError("The provider returned an empty response.") }
         return output
+    }
+
+    private func sendLiveStream(_ request: URLRequest, anthropic: Bool, allowsReasoningFallback: Bool = false,
+                                onPreview: @MainActor @Sendable (String) -> Void) async throws -> ModelReply? {
+        try Task.checkCancellation()
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw WorkspaceError("The provider returned an unexpected response.")
+        }
+        if !(200..<300).contains(http.statusCode) {
+            if [400, 422].contains(http.statusCode) {
+                var error = Data()
+                for try await byte in bytes {
+                    if error.count >= 16_384 { break }
+                    error.append(byte)
+                }
+                let object = (try? JSONSerialization.jsonObject(with: error)) as? [String: Any]
+                let details = object?["error"] as? [String: Any]
+                let message = (details?["message"] as? String ?? object?["message"] as? String
+                               ?? object?["error"] as? String ?? "").lowercased()
+                if allowsReasoningFallback, details?["param"] as? String == "reasoning_effort"
+                    || (message.contains("reasoning_effort") && (message.contains("not supported") || message.contains("unsupported")))
+                    || message.contains("does not support thinking") || message.contains("thinking is not supported") {
+                    throw UnsupportedLiveReasoning()
+                }
+                if details?["param"] as? String == "stream"
+                    || (message.contains("stream") && (message.contains("not supported") || message.contains("unsupported"))) {
+                    try Task.checkCancellation()
+                    return nil
+                }
+            }
+            throw WorkspaceError(Self.failureMessage(status: http.statusCode, provider: profile.name))
+        }
+        var buffer = Data()
+        var size = 0
+        let eventStream = http.mimeType == "text/event-stream"
+        var stream = LiveReplyStream(anthropic: anthropic)
+        var publishedBytes = 0
+        var completed = false
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            size += 1
+            guard size <= 1_048_576 else { throw WorkspaceError("The live reply was too large.") }
+            if eventStream && byte == 10 {
+                let line = String(decoding: buffer, as: UTF8.self).trimmingCharacters(in: .newlines)
+                buffer.removeAll(keepingCapacity: true)
+                completed = try stream.accept(line)
+                if stream.text.utf8.count > publishedBytes {
+                    publishedBytes = stream.text.utf8.count
+                    await onPreview(stream.text)
+                }
+                if completed { break }
+            } else {
+                buffer.append(byte)
+            }
+        }
+        if !eventStream { return try parseModelBody(buffer, anthropic: anthropic) }
+        guard (completed || (!anthropic && stream.receivedFinishReason)), !stream.text.isEmpty else {
+            throw WorkspaceError("The provider interrupted the live reply.")
+        }
+        return ModelReply(text: stream.text, calls: [])
     }
 
     private func sendChatGPT(system: String, tools: [ModelTool]) async throws -> ModelReply {
@@ -203,6 +334,7 @@ actor ModelClient {
         }
         var stream = ChatGPTResponseStream()
         var preview = ""
+        var publishedBytes = 0
         var lastPreview = ContinuousClock.now - .seconds(1)
         // Parse bytes instead of lines so blank SSE separators remain significant.
         var line = Data()
@@ -212,8 +344,10 @@ actor ModelClient {
                 let value = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .newlines)
                 line.removeAll(keepingCapacity: true)
                 let output = try stream.accept(line: value, onDelta: onPreview == nil ? nil : { preview += $0 })
-                if let onPreview, !preview.isEmpty, ContinuousClock.now - lastPreview >= .milliseconds(80) {
+                if let onPreview, preview.utf8.count > publishedBytes,
+                   liveReply || ContinuousClock.now - lastPreview >= .milliseconds(80) {
                     lastPreview = .now
+                    publishedBytes = preview.utf8.count
                     await onPreview(preview)
                 }
                 if let output {

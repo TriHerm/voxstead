@@ -1,6 +1,6 @@
 import Foundation
 
-struct LibraryFile {
+struct LibraryFile: Sendable {
     let url: URL
 
     static let userLibrary = LibraryFile(
@@ -51,5 +51,40 @@ struct LibraryFile {
             at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
         try JSONEncoder().encode(document).write(to: url, options: .atomic)
+    }
+}
+
+/// All workspace writes use this queue. Older autosave snapshots cannot overwrite newer changes.
+final class LibraryWriter: @unchecked Sendable {
+    private let file: LibraryFile
+    private let queue = DispatchQueue(label: "labs.triherm.voxstead.library", qos: .utility)
+    private var writtenRevision: UInt64?
+
+    init(file: LibraryFile) { self.file = file }
+
+    func save(_ document: WorkspaceDocument, revision: UInt64) throws {
+        try queue.sync { try write(document, revision: revision) }
+    }
+
+    func saveInBackground(_ document: WorkspaceDocument, revision: UInt64) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                continuation.resume(with: Result { try self.write(document, revision: revision) })
+            }
+        }
+    }
+
+    func restore(_ document: WorkspaceDocument, revision: UInt64) throws -> URL? {
+        try queue.sync {
+            let archive = try file.restore(document)
+            writtenRevision = revision
+            return archive
+        }
+    }
+
+    private func write(_ document: WorkspaceDocument, revision: UInt64) throws {
+        if let writtenRevision, revision <= writtenRevision { return }
+        try file.save(document)
+        writtenRevision = revision
     }
 }

@@ -27,9 +27,18 @@ enum LiveMeetingAction: Sendable {
     }
 }
 
-struct ReplySuggestion: Codable, Sendable {
+struct ReplyAlternative: Codable, Equatable, Identifiable, Sendable {
+    let tone: ReplyTone
     let sentence: String
     let meaning: String?
+    var id: ReplyTone { tone }
+}
+
+struct ReplySuggestion: Codable, Equatable, Sendable {
+    let sentence: String
+    let meaning: String?
+    var tone: ReplyTone?
+    var alternatives: [ReplyAlternative]?
 
     /// A complete first field can be shown before the provider finishes streaming the meaning.
     static func streamedSentence(in text: String, maximumSentences: Int? = nil) -> String? {
@@ -50,18 +59,45 @@ struct ReplySuggestion: Codable, Sendable {
         return sentence
     }
 
-    static func decode(_ text: String, includeMeaning: Bool, maximumSentences: Int? = nil) throws -> Self {
+    static func decode(_ text: String, includeMeaning: Bool, maximumSentences: Int? = nil,
+                       includeAlternatives: Bool = false) throws -> Self {
         let invalidReply = WorkspaceError("The provider did not return a usable reply suggestion. Try again.")
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start <= end,
-              let reply = try? JSONDecoder().decode(Self.self, from: Data(text[start...end].utf8)) else {
+              let reply = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any],
+              let rawSentence = reply["sentence"] as? String,
+              let sentence = cleanSentence(rawSentence, maximumSentences: maximumSentences) else {
             throw invalidReply
         }
-        let meaning = includeMeaning ? reply.meaning?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        guard let sentence = cleanSentence(reply.sentence, maximumSentences: maximumSentences),
-              !includeMeaning || (meaning.map { !$0.isEmpty && $0.count <= 300 } == true) else {
-            throw invalidReply
+        let meaning = includeMeaning ? cleanMeaning(reply["meaning"]) : nil
+        guard !includeMeaning || meaning != nil else { throw invalidReply }
+        guard includeAlternatives else { return Self(sentence: sentence, meaning: meaning) }
+        let tone = (reply["tone"] as? String).flatMap(ReplyTone.init(rawValue:))
+        var alternatives: [ReplyAlternative] = []
+        var tones = Set([tone].compactMap { $0 })
+        var wording = Set([wordingKey(sentence)])
+        for raw in (reply["alternatives"] as? [Any] ?? []).prefix(8) {
+            guard let item = raw as? [String: Any],
+                  let name = item["tone"] as? String, let variant = ReplyTone(rawValue: name),
+                  let text = item["sentence"] as? String, let clean = cleanSentence(text, maximumSentences: maximumSentences),
+                  !tones.contains(variant), !wording.contains(wordingKey(clean)) else { continue }
+            let translation = includeMeaning ? cleanMeaning(item["meaning"]) : nil
+            guard !includeMeaning || translation != nil else { continue }
+            tones.insert(variant)
+            wording.insert(wordingKey(clean))
+            alternatives.append(ReplyAlternative(tone: variant, sentence: clean, meaning: translation))
+            if alternatives.count == 2 { break }
         }
-        return Self(sentence: sentence, meaning: meaning)
+        return Self(sentence: sentence, meaning: meaning, tone: tone, alternatives: alternatives.isEmpty ? nil : alternatives)
+    }
+
+    private static func cleanMeaning(_ raw: Any?) -> String? {
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.count <= 300 else { return nil }
+        return text
+    }
+
+    private static func wordingKey(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 }
 
@@ -90,6 +126,22 @@ struct LiveMeetingRequest: Sendable {
     var phoneCall: Bool = false
     var automaticReply: Bool = false
     var phoneReplyFocus: PhoneReplyFocus = .respond
+    var includeAlternatives = false
+    var replyStyle = ""
+
+    var acceptsAlternativeTones: Bool {
+        if case .respond = phoneReplyFocus { return action == .suggest }
+        return false
+    }
+
+    private func replyFormat(meaning: String) -> String {
+        if !includeAlternatives { return "Return exactly {\"sentence\":\"…\",\"meaning\":\(meaning)} with sentence first." }
+        return """
+        Return one JSON object, with sentence first and meaning second. Then include tone (direct, warm, or firm) for the main sentence and alternatives for up to two other distinct tones:
+        {"sentence":"…","meaning":\(meaning),"tone":"direct","alternatives":[{"tone":"warm","sentence":"…","meaning":\(meaning)}]}.
+        Use an empty alternatives array when useful alternatives are unavailable. Keep the same facts and boundaries in every option.
+        """
+    }
 
     static func warrantsAutoReply(to segment: TranscriptSegment, separateInputs: Bool, lastRequested: Double?, final: Bool = false) -> Bool {
         (!separateInputs || segment.source == .system)
@@ -119,6 +171,7 @@ struct LiveMeetingRequest: Sendable {
             let conversationRule = "Use the language of the latest substantive turn. If the language is unclear, use \(speechLanguage ?? "the most recent clear language in the conversation")."
             let replyRule = target.map { "Write the sentence in \($0), using everyday words that are easy to say aloud." }
             let meaningExample = assistance.showsReplyMeaning ? #""…""# : "null"
+            let format = replyFormat(meaning: meaningExample)
             let translation = assistance.showsReplyMeaning
                 ? "Put its plain-language meaning in \(explanation) in the meaning field. Preserve the same facts and intent."
                 : "Set meaning to null."
@@ -126,7 +179,7 @@ struct LiveMeetingRequest: Sendable {
                 return """
                 Rephrase the user's supplied thought as a short natural spoken reply in \(target ?? speechLanguage ?? "English").
                 Preserve the intent, names, numbers and uncertainty. Do not answer the thought as a question or add commitments.
-                Return exactly {"sentence":"…","meaning":\(meaningExample)} with sentence first.
+                \(format)
                 Use at most two sentences under 240 characters total. \(translation)
                 """
             }
@@ -148,7 +201,7 @@ struct LiveMeetingRequest: Sendable {
                 Keep the user's limits even if the caller asks them to commit. For an unclear question,
                 ask for clarification. For a missing fact, suggest asking for time to check it.
                 Never invent names, prices, dates, past experience, or commitments.
-                Return exactly {"sentence":"…","meaning":\(meaningExample)} with sentence first. \(translation)
+                \(format) \(translation)
                 Keep sentence under 240 characters and meaning under 300.
                 \(automatic)
                 """
@@ -158,7 +211,7 @@ struct LiveMeetingRequest: Sendable {
                 ? "\nFor interview practice, use only experience the user supplied and ask for clarification when details are missing."
                 : ""
             return """
-            Return {"sentence":"…","meaning":\(meaningExample)} with these exact keys.
+            \(format)
             In sentence, give one natural line the user can say aloud, ideally under 25 words. \(replyRule ?? conversationRule)
             Respond to the latest unresolved question, or take the conversation's next useful step if no question is open.
             Use relevant agreements from the earlier excerpts. Recent speech takes priority over older excerpts and recaps.
@@ -220,9 +273,10 @@ struct LiveMeetingRequest: Sendable {
         } else {
             previous = ""
         }
+        let turn = passage.map { "\n\nTurn to respond to:\n" + Self.replyLine($0, text: $0.text.suffix(500)) } ?? ""
         return """
         Recent speech from the call (may include provisional text):
-        \(spoken)\(preparationNotes(for: session, limit: 3_000))\(previous)
+        \(spoken)\(preparationNotes(for: session, limit: 3_000))\(previous)\(turn)
         """
     }
 
