@@ -3,6 +3,8 @@ import MCP
 import Testing
 @testable import Voxstead
 
+// Keep the fixture servers from competing for the timing windows these tests exercise.
+@Suite(.serialized)
 struct TransportTests {
     private static let fixture = Bundle.module.url(forResource: "mcp_fixture", withExtension: "py")!
 
