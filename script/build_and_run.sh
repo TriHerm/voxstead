@@ -13,6 +13,17 @@ if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" == /Library/Developer/Comm
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 configuration="${VOXSTEAD_BUILD_CONFIGURATION:-debug}"
+edition="${VOXSTEAD_EDITION:-oss}"
+case "$edition" in
+  oss) ;;
+  managed)
+    if [[ -z "${VOXSTEAD_SIGN_IDENTITY:-}" ]]; then
+      printf 'Managed builds require a Developer ID signing identity in VOXSTEAD_SIGN_IDENTITY.\n' >&2
+      exit 1
+    fi
+    ;;
+  *) printf 'VOXSTEAD_EDITION must be oss or managed.\n' >&2; exit 2 ;;
+esac
 xcrun swift build --configuration "$configuration" --product Voxstead
 binary="$(xcrun swift build --configuration "$configuration" --show-bin-path)/Voxstead"
 destination="$root/dist/Voxstead.app"
@@ -23,6 +34,9 @@ bundle="$stage/Voxstead.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$binary" "$bundle/Contents/MacOS/Voxstead"
 cp "$root/script/Info.plist" "$bundle/Contents/Info.plist"
+if [[ "$edition" == managed ]]; then
+  /usr/libexec/PlistBuddy -c 'Set :VoxsteadAllowsChatGPTPlan false' "$bundle/Contents/Info.plist"
+fi
 cp "$root/Assets/Voxstead.icns" "$bundle/Contents/Resources/"
 licenses="$bundle/Contents/Resources/Licenses"
 mkdir -p "$licenses"
@@ -42,6 +56,13 @@ else
   /usr/bin/codesign --force --sign - "$bundle"
 fi
 /usr/bin/codesign --verify --strict "$bundle"
+if [[ "$edition" == managed ]]; then
+  signature_details="$(/usr/bin/codesign -dv --verbose=4 "$bundle" 2>&1)"
+  if [[ "$signature_details" != *"Authority=Developer ID Application:"* ]]; then
+    printf 'The managed app must use a Developer ID Application certificate.\n' >&2
+    exit 1
+  fi
+fi
 
 if pgrep -f "^$destination/Contents/MacOS/Voxstead$" >/dev/null; then
   printf 'Quit the workspace copy of Voxstead before replacing it so it can save the current recording.\n' >&2

@@ -86,16 +86,17 @@ extension WorkspaceStore {
     }
 
     func considerMeetingReply(_ segment: TranscriptSegment, final: Bool) {
-        guard autoRepliesEnabled, captureReady, let id = captureID else { return }
+        guard captureReady, let id = captureID else { return }
         // A late final may arrive while the recognizer is already previewing the next turn.
         guard partials[segment.source].map({ $0.time <= segment.time }) ?? true else { return }
         guard captureAppName == nil || segment.source == .system else { return }
+        invalidateLiveReply(for: segment, final: final)
+        guard autoRepliesEnabled, !generatingLiveReply else { return }
         let sameTurn = pendingReplyTurn?.source == segment.source && pendingReplyTurn?.time == segment.time
         guard LiveMeetingRequest.warrantsAutoReply(to: segment, separateInputs: captureAppName != nil,
                                                    lastRequested: lastMeetingReplyTurn[segment.source], final: final) else {
             if sameTurn || (pendingReplyTurn?.time ?? .infinity) < segment.time {
-                meetingReplyTask?.cancel()
-                pendingReplyTurn = nil
+                cancelPendingMeetingReply()
             }
             return
         }
@@ -110,14 +111,13 @@ extension WorkspaceStore {
                 do { try await Task.sleep(for: .milliseconds(350)) }
                 catch { return }
             }
-            await waitForCurrentModelJob()
             guard !Task.isCancelled, let latest = pendingReplyTurn else { return }
+            meetingReplyTask = nil
             pendingReplyTurn = nil
-            guard ContinuousClock.now - received < .seconds(6), captureReady, !isQuitting, runningID == nil,
+            guard captureReady, !isQuitting, !generatingLiveReply,
                   let meeting = activeMeeting, meeting.id == id, autoRepliesEnabled,
                   selectedProvider?.id == provider else { return }
-            lastMeetingReplyTurn[latest.source] = latest.time
-            let language = meetingLanguage.flatMap { Locale(identifier: "en").localizedString(forIdentifier: $0) }
+            let language = recognitionLanguageName(for: latest.source)
             let request = LiveMeetingRequest(action: .suggest, passage: latest, speechLanguage: language,
                                              phoneCall: meeting.meeting?.assistance?.isPhoneCall == true, automaticReply: true)
             ask(session: meeting, prompt: request.action.title, useTools: false, brief: true, liveRequest: request,

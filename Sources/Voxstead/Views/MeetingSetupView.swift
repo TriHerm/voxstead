@@ -12,6 +12,7 @@ struct MeetingSetupView: View {
     @State private var showPreparation: Bool
     @State private var preparation: String
     @AppStorage("suggestedReplyLanguage") private var replyLanguage = ""
+    @AppStorage("macAudioSpokenLanguage") private var macAudioLanguage = ""
     @State private var explanationLanguage: String
     @State private var translateCaptions: Bool
     @State private var includeMeaning: Bool
@@ -21,10 +22,18 @@ struct MeetingSetupView: View {
     @State private var callLocale = "en-US"
     @AppStorage("suggestRepliesDuringCapture") private var automaticReplies = true
     @State private var callerName = ""
+    @State private var localModelPreparation: ReplyModelPreparation?
 
     private struct CaptureApp: Identifiable {
         let id: String
         let name: String
+    }
+
+    private struct ReplyModelPreparation {
+        let id = UUID()
+        let provider: ProviderProfile
+        var message: String?
+        var preparing: Bool { message == nil }
     }
 
     init(store: WorkspaceStore, phoneCall: Bool) {
@@ -45,6 +54,7 @@ struct MeetingSetupView: View {
     private var canUseCapture: Bool { store.captureID == nil && !store.importingAudio && !store.isQuitting }
     private var preparing: Bool { store.runningID == WorkspaceStore.meetingPrepJobID }
     private var spokenLocale: String { phoneCall ? callLocale : store.document.settings.locale }
+    private var macAudioLocale: String? { source != "mic" && !macAudioLanguage.isEmpty ? macAudioLanguage : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -101,6 +111,7 @@ struct MeetingSetupView: View {
         .frame(width: 500)
         .background(.background)
         .onChange(of: source) { _, _ in audioCheck.clearResult() }
+        .onChange(of: macAudioLanguage) { _, _ in audioCheck.clearResult() }
         .onChange(of: store.document.settings.microphoneID) { _, _ in audioCheck.clearResult() }
         .onChange(of: spokenLocale) { _, _ in
             audioCheck.clearResult()
@@ -166,7 +177,11 @@ struct MeetingSetupView: View {
                     Button("Stop check") { audioCheck.cancelByUser() }
                 } else {
                     Button("Check audio") {
-                        audioCheck.start(locale: spokenLocale, systemAudio: source != "mic",
+                        if let provider = store.selectedProvider, provider.canPrepareLocalModel,
+                           localModelPreparation?.provider != provider {
+                            prepareReplyModel(provider)
+                        }
+                        audioCheck.start(locale: spokenLocale, macAudioLocale: macAudioLocale, systemAudio: source != "mic",
                                          target: selectedApp?.id, microphoneID: store.document.settings.microphoneID,
                                          vocabulary: SpeechVocabulary.clean(SpeechVocabulary.meetingTerms(from: speechTerms)
                                                                             + (store.document.settings.speechVocabulary ?? [])),
@@ -180,6 +195,9 @@ struct MeetingSetupView: View {
                 CaptureSignalView(includesMacAudio: source != "mic", activity: audioCheck.activity)
             }
             if !audioCheck.speechPreview.isEmpty { audioCheckPreview }
+            if phoneCall, source == "mic", let message = audioCheck.voiceSetupMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(13)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
@@ -205,13 +223,14 @@ struct MeetingSetupView: View {
     private var languageSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Language", systemImage: "character.bubble").font(.headline)
-            LabeledContent("Spoken language") {
+            LabeledContent(source == "mic" ? "Spoken language" : "Microphone language") {
                 SpokenLanguagePicker(selection: Binding(
                     get: { store.document.settings.locale },
                     set: { code in store.updateSettings { $0.locale = code } }
                 ))
                 .labelsHidden()
             }
+            macAudioLanguagePicker
             Text("Choose the language people will speak. Captions can use a different language.")
                 .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("Names and terms", isExpanded: $showSpeechTerms) {
@@ -247,6 +266,7 @@ struct MeetingSetupView: View {
         VStack(alignment: .leading, spacing: 7) {
             TextField("Caller’s name (optional)", text: $callerName)
                 .textFieldStyle(.roundedBorder)
+            PreparationProfilesControl(store: store, notes: $preparation)
             Text("Add goals, dates, codes, or limits. These notes stay visible during the call and guide your replies.")
                 .font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $preparation)
@@ -265,12 +285,23 @@ struct MeetingSetupView: View {
     private var phoneLanguage: some View {
         VStack(alignment: .leading, spacing: 9) {
             Label("Language", systemImage: "character.bubble").font(.headline)
-            SpokenLanguagePicker(selection: $callLocale)
+            LabeledContent(source == "mic" ? "Spoken language" : "Microphone language") {
+                SpokenLanguagePicker(selection: $callLocale).labelsHidden()
+            }
+            macAudioLanguagePicker
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(audioCheck.isRunning)
         .padding(13)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
+    }
+
+    @ViewBuilder private var macAudioLanguagePicker: some View {
+        if source != "mic" {
+            LabeledContent("Mac audio language") {
+                SpokenLanguagePicker(selection: $macAudioLanguage, allowsSameAsMicrophone: true).labelsHidden()
+            }
+        }
     }
 
     private var replySettings: some View {
@@ -287,6 +318,7 @@ struct MeetingSetupView: View {
                 }
                 Text("Reply suggestions share recent speech and your notes with \(provider.name).")
                     .font(.caption).foregroundStyle(.secondary)
+                if provider.canPrepareLocalModel { localReplyModelControls(provider) }
             } else {
                 Text("Captions work on this Mac. Connect a provider in Settings for suggested replies.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -295,6 +327,39 @@ struct MeetingSetupView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(13)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
+    }
+
+    private func localReplyModelControls(_ provider: ProviderProfile) -> some View {
+        let preparation = localModelPreparation?.provider == provider ? localModelPreparation : nil
+        return VStack(alignment: .leading, spacing: 5) {
+            if preparation?.preparing == true {
+                ProgressView("Preparing reply model…").controlSize(.small)
+            } else {
+                Button("Prepare reply model") { prepareReplyModel(provider) }
+                    .help("Load the local Ollama model before the call. This sends no conversation text.")
+                if let message = preparation?.message {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func prepareReplyModel(_ provider: ProviderProfile) {
+        let preparation = ReplyModelPreparation(provider: provider)
+        localModelPreparation = preparation
+        Task {
+            let message: String
+            do {
+                try await ModelClient(profile: provider, key: "").prepareLocalOllamaModel()
+                message = "Model prepared. Ollama can keep it loaded for five minutes."
+            } catch let error as URLError where [.cannotConnectToHost, .cannotFindHost].contains(error.code) {
+                message = "Start Ollama on this Mac, then try again."
+            } catch {
+                message = error.localizedDescription
+            }
+            guard localModelPreparation?.id == preparation.id else { return }
+            localModelPreparation?.message = message
+        }
     }
 
     private func startMeeting() {
@@ -309,7 +374,8 @@ struct MeetingSetupView: View {
                                            automaticPhoneReplies: automaticReplies && store.selectedProvider != nil,
                                            callerName: phoneCall ? callerName : nil)
         if store.startCapture(.meeting, meetingAudio: source != "mic", targetBundle: app?.id,
-                              targetName: app?.name, assistance: assistance, meetingLocale: spokenLocale) != nil {
+                              targetName: app?.name, assistance: assistance, meetingLocale: spokenLocale,
+                              macAudioLocale: macAudioLocale) != nil {
             let nextCaptionLanguage = translateCaptions ? explanationLanguage : nil
             if !phoneCall, store.document.settings.meetingCaptionLanguage != nextCaptionLanguage {
                 store.updateSettings { $0.meetingCaptionLanguage = nextCaptionLanguage }
@@ -323,6 +389,8 @@ struct MeetingSetupView: View {
 
     private var preparationControls: some View {
         VStack(alignment: .leading, spacing: 8) {
+            PreparationProfilesControl(store: store, notes: $preparation)
+                .disabled(preparing)
             Text("Write your goal, key questions, or constraints. Your notes stay with the meeting and can guide suggested replies.")
                 .font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $preparation)

@@ -7,6 +7,7 @@ struct PersonalizeView: View {
     @State private var vocabulary = ""
     @State private var selectedPersona: WritingPersona?
     @State private var selectedPrompt: QuickPrompt?
+    @State private var editingReplyStyle = false
 
     var body: some View {
         Form {
@@ -31,6 +32,13 @@ struct PersonalizeView: View {
                 }
                 Button("Add writing style…") { selectedPersona = WritingPersona() }
             }
+            Section("Live replies") {
+                Toggle("Suggest alternative tones", isOn: Binding(
+                    get: { store.document.settings.showLiveReplyAlternatives ?? true },
+                    set: { value in store.updateSettings { $0.showLiveReplyAlternatives = value } }
+                ))
+                Button("Reply style memory…") { editingReplyStyle = true }
+            }
             Section("Quick prompts for live meetings") {
                 ForEach(store.quickPrompts) { prompt in
                     Button(prompt.label) { selectedPrompt = prompt }
@@ -46,6 +54,66 @@ struct PersonalizeView: View {
         .sheet(item: $selectedPrompt) { prompt in
             QuickPromptEditor(store: store, prompt: prompt)
         }
+        .sheet(isPresented: $editingReplyStyle) {
+            ReplyStyleEditor(store: store, memory: store.document.settings.replyStyle ?? ReplyStyleMemory())
+        }
+    }
+}
+
+private struct ReplyStyleEditor: View {
+    let store: WorkspaceStore
+    @State var memory: ReplyStyleMemory
+    @Environment(\.dismiss) private var dismiss
+    @State private var clearingLearning = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reply style memory").font(.title2.weight(.semibold))
+            Form {
+                Toggle("Personalize live replies", isOn: $memory.enabled)
+                Picker("Preferred tone", selection: $memory.preferredTone) {
+                    Text("Learn from phrases you copy").tag(nil as ReplyTone?)
+                    ForEach(ReplyTone.allCases) { Text($0.title).tag(Optional($0)) }
+                }
+                TextField("How you like to speak", text: $memory.instructions, axis: .vertical)
+                    .lineLimit(2...4)
+                TextField("Up to three examples, one per line", text: Binding(
+                    get: { memory.examples.joined(separator: "\n") },
+                    set: { memory.examples = $0.components(separatedBy: .newlines) }
+                ), axis: .vertical)
+                .lineLimit(3...5)
+                if let learned = memory.learnedTone {
+                    LabeledContent("Most-used tone", value: learned.title)
+                    Button("Forget learned tones") {
+                        memory.forgetChoices()
+                        clearingLearning = true
+                    }
+                }
+                Text("Voxstead stores your style on this Mac. While enabled, it sends these preferences and examples to the provider for live suggestions. It learns tone from the phrases you copy.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .formStyle(.grouped)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    memory.normalize()
+                    store.updateSettings {
+                        var updated = $0.replyStyle ?? ReplyStyleMemory()
+                        updated.enabled = memory.enabled
+                        updated.preferredTone = memory.preferredTone
+                        updated.instructions = memory.instructions
+                        updated.examples = memory.examples
+                        if clearingLearning { updated.forgetChoices() }
+                        $0.replyStyle = updated
+                    }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 510)
     }
 }
 

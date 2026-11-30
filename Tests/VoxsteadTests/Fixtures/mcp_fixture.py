@@ -1,6 +1,8 @@
 import json
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def reply(request):
@@ -53,8 +55,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(result).encode())
 
     def do_POST(self):
-        if self.path == "/v1/chat/completions":
-            self.respond_as_model()
+        if self.path in ("/api/show", "/api/generate"):
+            self.prepare_model()
+            return
+        if self.path in ("/v1/chat/completions", "/v1/messages"):
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.respond_as_model()
             return
         if self.path != "/mcp" or self.headers.get("Authorization") != "Bearer fixture-token":
             self.send_error(401)
@@ -74,6 +80,43 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond_as_model(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if request["model"] in ("ollama-fast", "ollama-legacy"):
+            prompt = request["messages"][-1]["content"]
+            effort = request.get("reasoning_effort")
+            if request["model"] == "ollama-legacy" and effort == "none":
+                self.send_json({"error": {"param": "reasoning_effort", "message": "Unsupported argument"}}, 400)
+                return
+            expected = "none" if prompt == "live reply" and request["model"] == "ollama-fast" else None
+            if effort != expected:
+                self.send_error(400, "Wrong reasoning setting.")
+                return
+            self.send_json({"choices": [{"message": {"content": "Reply works."}}]})
+            return
+        if request["model"] in ("api-stream", "personalized-stream"):
+            personalized = request["model"] == "personalized-stream"
+            if personalized:
+                system = request["messages"][0]["content"]
+                if not all(text in system for text in (
+                        "Prefer a warm tone", "Voy al grano", "style and never as facts", "alternatives")):
+                    self.send_error(400, "Missing style or alternative-tone policy.")
+                    return
+            if request.get("stream") is not True:
+                self.send_error(400, "Expected streaming.")
+                return
+            self.send_reply_stream(self.path == "/v1/messages", 4.2 if personalized else 0.65)
+            return
+        if request["model"] == "stream-unsupported":
+            if request.get("stream"):
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"param":"stream","message":"Streaming is not supported"}}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"choices":[{"message":{"content":"Fallback worked."}}]}')
+            return
         turns = request["messages"]
         question = turns[-1]["content"]
         language_cases = {
@@ -139,6 +182,22 @@ class Handler(BaseHTTPRequestHandler):
                 "sentence": "¿Podemos confirmar los 8,000 acordados para el prototipo?",
                 "meaning": "Can we confirm the 8,000 we agreed on for the prototype?" if include_meaning else None,
             })}
+        elif request["model"] == "live-reply-timing":
+            if "background work" in question:
+                time.sleep(1.5)
+                message = {"content": "Background work finished."}
+            else:
+                sentence = "I will check the delivery date."
+                focus = question.split("Turn to respond to:")[-1]
+                if "checks the meaning" in turns[0]["content"]:
+                    sentence = "Which date do you mean?"
+                elif "old date" in focus:
+                    time.sleep(0.8)
+                    sentence = "I will check the old date."
+                elif "slow deadline" in focus:
+                    time.sleep(5)
+                    sentence = "I will check the slow deadline."
+                message = {"content": json.dumps({"sentence": sentence, "meaning": None})}
         elif request["model"] == "bilingual-auto":
             excerpt = question.split("Turn to respond to:")[-1]
             sentence = "Voy a comprobarlo." if "Puedes confirmar" in excerpt else "Let me check."
@@ -217,13 +276,62 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.end_headers()
 
+    def send_json(self, value, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(value).encode())
+
+    def prepare_model(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization"):
+            self.send_error(400, "Local model preparation requires no credentials.")
+            return
+        if self.path == "/api/show":
+            if request == {"model": "ollama-local"}:
+                self.send_json({"capabilities": ["completion"]})
+            elif request == {"model": "ollama-remote-alias"}:
+                self.send_json({"capabilities": ["completion"], "remote_model": "cloud-model"})
+            else:
+                self.send_error(404)
+        elif request in ({"model": "ollama-local", "stream": False, "keep_alive": "5m"},
+                         {"model": "ollama-remote-alias", "stream": False, "keep_alive": "5m"}):
+            self.send_json({"done": True, "done_reason": "load"})
+        else:
+            self.send_error(400, "Model preparation must have no prompt.")
+
+    def send_reply_stream(self, anthropic, continuation_delay):
+        def event(value):
+            data = value if isinstance(value, str) else json.dumps(value)
+            self.wfile.write(("data: " + data + "\r\n\r\n").encode())
+            self.wfile.flush()
+
+        def delta(content):
+            if anthropic:
+                event({"type": "content_block_delta", "delta": {"type": "text_delta", "text": content}})
+            else:
+                event({"choices": [{"delta": {"content": content}}]})
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        delta('{"sentence":')
+        delta('"I can check the date."')
+        time.sleep(continuation_delay)
+        delta(', "meaning": null, "tone": "warm", "alternatives": '
+              '[{"tone":"firm","sentence":"Let’s verify the date first.","meaning":null}]}')
+        if anthropic:
+            event({"type": "message_stop"})
+        else:
+            event("[DONE]")
+
     def log_message(self, *args):
         pass
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "http":
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             print(server.server_port, flush=True)
             server.serve_forever()
     else:

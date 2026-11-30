@@ -217,7 +217,7 @@ struct LiveMeetingView: View {
                         showQuickPhrases = false
                     }
                     .disabled(thought.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              || thought.count > 500 || store.runningID != nil)
+                              || thought.count > 500 || store.manualReplyInProgress)
                     if thought.count > 500 { Text("Use 500 characters or fewer.").font(.caption) }
                     Divider()
                 }
@@ -247,7 +247,7 @@ struct LiveMeetingView: View {
     }
 
     private func phoneReplyPanel(_ meeting: VoiceSession, canAsk: Bool) -> some View {
-        let waiting = store.runningID == meeting.id && store.generatingLiveReply
+        let waiting = store.generatingLiveReply
         let recent = store.recentPhoneSpeech
         let settings = preferences(for: meeting)
         return VStack(spacing: 0) {
@@ -287,12 +287,12 @@ struct LiveMeetingView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("3", modifiers: [.command, .option])
-                    .disabled(!canAsk || store.runningID != nil)
+                    .disabled(!canAsk || store.manualReplyInProgress)
                     .help("Suggest one or two short sentences (⌘⌥3)")
                     Button("Clarify") {
                         store.requestPhoneReply(meeting, focus: .clarify)
                     }
-                    .disabled(!canAsk || store.runningID != nil)
+                    .disabled(!canAsk || store.manualReplyInProgress)
                     .help("Give me a short question I can say to clarify what I heard.")
                 } else {
                     Button("Add an AI provider…") {
@@ -301,7 +301,7 @@ struct LiveMeetingView: View {
                     }
                 }
                 Spacer()
-                phoneReplyOptions(meeting, waiting: waiting)
+                phoneReplyOptions(meeting)
             }
             .padding(12)
             .background(reduceTransparency ? AnyShapeStyle(.background) : AnyShapeStyle(.regularMaterial))
@@ -337,16 +337,9 @@ struct LiveMeetingView: View {
                         .toggleStyle(.switch).controlSize(.mini)
                         .help("Send questions and context to \(provider.name) for suggested replies")
                 }
-                if preferences(for: meeting).isPhoneCall, !waiting, let reply = store.liveReply {
-                    Button("Simpler") {
-                        store.requestPhoneReply(meeting, focus: .simplify(reply.sentence))
-                    }
-                    .buttonStyle(.link)
-                    .disabled(store.runningID != nil || store.selectedProvider == nil)
-                }
                 if waiting || store.liveReply != nil {
                     Button {
-                        if waiting { store.cancelModel() }
+                        if waiting { store.cancelLiveReply() }
                         store.showLiveReply(nil)
                     } label: {
                         Image(systemName: "xmark")
@@ -356,17 +349,19 @@ struct LiveMeetingView: View {
                 }
             }
             if waiting {
-                if store.answerPreview.isEmpty {
+                if store.liveReplyPreview.isEmpty {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(store.liveReply?.sentence ?? "Finding a short reply…").font(.callout).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text(store.answerPreview).font(.title3.weight(.semibold)).textSelection(.enabled)
+                    ReplySuggestionView(suggestion: .init(sentence: store.liveReplyPreview, meaning: nil),
+                                        copy: store.copyText, showMeaning: false)
                 }
             } else if let reply = store.liveReply {
                 ScrollView {
-                    ReplySuggestionView(suggestion: reply, copy: store.copyText, showMeaning: showMeaning)
+                    ReplySuggestionView(suggestion: reply, copy: store.copyText, showMeaning: showMeaning,
+                                        rememberTone: store.rememberReplyTone, simplify: simplerReply(for: meeting))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 2)
                 }
@@ -374,12 +369,15 @@ struct LiveMeetingView: View {
                     if height > 0 { replyContentHeight = ceil(height) }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(replyContentHeight, 145))
+                .frame(height: min(replyContentHeight, reply.alternatives?.isEmpty == false ? 175 : 145))
                 .id(reply.sentence)
-            } else {
+            } else if store.liveReplyError == nil {
                 Text(store.isPaused ? "Recording paused" : (store.autoRepliesEnabled
                      ? "Listening for a turn to respond to…" : "Use What should I say? for a reply."))
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            if let error = store.liveReplyError {
+                Text(error).font(.callout).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -387,7 +385,12 @@ struct LiveMeetingView: View {
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func phoneReplyOptions(_ meeting: VoiceSession, waiting: Bool) -> some View {
+    private func simplerReply(for meeting: VoiceSession) -> (@MainActor (String) -> Void)? {
+        guard preferences(for: meeting).isPhoneCall, store.selectedProvider != nil else { return nil }
+        return { sentence in store.requestPhoneReply(meeting, focus: .simplify(sentence)) }
+    }
+
+    private func phoneReplyOptions(_ meeting: VoiceSession) -> some View {
         Menu {
             if store.selectedProvider != nil {
                 Toggle("Show reply meaning (\(preferences(for: meeting).explanationLanguage))", isOn: Binding(
@@ -397,9 +400,11 @@ struct LiveMeetingView: View {
             }
             if let phrase = phoneHoldingPhrase {
                 Button("Give me a moment") {
+                    store.cancelLiveReply()
+                    store.liveReplyError = nil
                     store.showLiveReply(ReplySuggestion(sentence: phrase, meaning: nil))
                 }
-                .disabled(waiting)
+                .keyboardShortcut("4", modifiers: [.command, .option])
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -469,7 +474,8 @@ struct LiveMeetingView: View {
     }
 
     private func meetingTools(_ meeting: VoiceSession, canAsk: Bool) -> some View {
-        VStack(spacing: 0) {
+        let latestAnswer = meeting.exchanges.last { $0.replySuggestion == nil }
+        return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     LiveTranscriptPane(store: store, sessionID: meeting.id,
@@ -484,9 +490,8 @@ struct LiveMeetingView: View {
                                        isExpanded: $showTranscript)
                         .id(meeting.id)
                         .frame(maxHeight: max(120, transcriptViewportHeight - 24))
-                    if (!store.generatingLiveReply && !store.answerPreview.isEmpty)
-                        || (meeting.exchanges.last.map { $0.replySuggestion == nil } ?? false) {
-                        answerCard(meeting)
+                    if (store.runningID == meeting.id && !store.answerPreview.isEmpty) || latestAnswer != nil {
+                        answerCard(meeting, answer: latestAnswer)
                     }
                     if !compact { liveCards(meeting) }
                 }
@@ -495,7 +500,7 @@ struct LiveMeetingView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptViewportHeight = $0 }
             if store.selectedProvider != nil || store.liveReply != nil {
-                suggestedReplyPanel(meeting, waiting: store.generatingLiveReply && store.runningID == meeting.id,
+                suggestedReplyPanel(meeting, waiting: store.generatingLiveReply,
                                 showMeaning: preferences(for: meeting).showsReplyMeaning)
                     .padding(.horizontal, 12).padding(.bottom, 6)
             }
@@ -510,7 +515,7 @@ struct LiveMeetingView: View {
                         Text("Catch me up becomes available once the first line is saved.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if store.runningID == meeting.id && !store.generatingLiveReply {
+                    if store.runningID == meeting.id {
                         HStack {
                             ProgressView().controlSize(.small)
                             Text(store.modelStatus ?? "Preparing your answer…").font(.caption).foregroundStyle(.secondary)
@@ -563,9 +568,9 @@ struct LiveMeetingView: View {
         .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func answerCard(_ meeting: VoiceSession) -> some View {
+    private func answerCard(_ meeting: VoiceSession, answer: Exchange?) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            if store.runningID == meeting.id && !store.generatingLiveReply && !store.answerPreview.isEmpty {
+            if store.runningID == meeting.id && !store.answerPreview.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
                     Label("Writing answer…", systemImage: "sparkles")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -573,16 +578,12 @@ struct LiveMeetingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(13)
-            } else if let answer = meeting.exchanges.last {
+            } else if let answer {
                 VStack(alignment: .leading, spacing: 7) {
                     Label(answer.prompt, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    if let suggestion = answer.replySuggestion {
-                        ReplySuggestionView(suggestion: suggestion, copy: store.copyText)
-                    } else {
-                        AnswerText(text: answer.answer)
-                        Button { store.copyText(answer.answer) } label: { Label("Copy answer", systemImage: "document.on.document") }
-                            .controlSize(.small)
-                    }
+                    AnswerText(text: answer.answer)
+                    Button { store.copyText(answer.answer) } label: { Label("Copy answer", systemImage: "document.on.document") }
+                        .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(13)
@@ -607,12 +608,20 @@ struct LiveMeetingView: View {
                 ))
                 .labelsHidden()
             }
-            LabeledContent("Spoken language") {
+            LabeledContent(store.captureAppName == nil ? "Spoken language" : "Microphone language") {
                 SpokenLanguagePicker(selection: Binding(
                     get: { store.meetingLanguage ?? store.document.settings.locale },
                     set: { store.selectPausedMeetingLanguage($0) }
                 ))
                 .labelsHidden()
+            }
+            if store.captureAppName != nil {
+                LabeledContent("Mac audio language") {
+                    SpokenLanguagePicker(selection: Binding(
+                        get: { store.meetingMacAudioLanguage ?? "" },
+                        set: { store.selectPausedMacAudioLanguage($0.isEmpty ? nil : $0) }
+                    ), allowsSameAsMicrophone: true).labelsHidden()
+                }
             }
             Text("Changes apply to what Voxstead records after you resume.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -650,7 +659,7 @@ struct LiveMeetingView: View {
                     }
                 }
             }
-            .disabled(!canAsk || store.runningID != nil)
+            .disabled(!canAsk)
             Spacer(minLength: 0)
             meetingOptionsButton(meeting)
         }
@@ -672,7 +681,8 @@ struct LiveMeetingView: View {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .keyboardShortcut(key, modifiers: [.command, .option])
-        .disabled(action == .catchUp && !hasNewRecapSpeech(meeting))
+        .disabled(action == .suggest ? store.manualReplyInProgress
+                  : store.runningID != nil || (action == .catchUp && !hasNewRecapSpeech(meeting)))
         .help(actionHelp(action, meeting: meeting))
     }
 

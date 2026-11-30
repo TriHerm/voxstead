@@ -8,10 +8,12 @@ final class MeetingAudioCheck {
     private(set) var isListening = false
     private(set) var message: String?
     private(set) var speechPreview: [AudioSource: String] = [:]
+    private(set) var voiceSetupMessage: String?
     @ObservationIgnored private var capture: SpeechCapture?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var voiceSetupTask: Task<Void, Never>?
 
-    func start(locale: String, systemAudio: Bool, target: String?, microphoneID: String?,
+    func start(locale: String, macAudioLocale: String? = nil, systemAudio: Bool, target: String?, microphoneID: String?,
                vocabulary: [String], phoneCall: Bool = false) {
         guard task == nil else { return }
         let service = SpeechCapture()
@@ -34,7 +36,8 @@ final class MeetingAudioCheck {
                 task = nil
             }
             do {
-                try await service.start(locale: Locale(identifier: locale), systemAudio: systemAudio,
+                try await service.start(locale: Locale(identifier: locale),
+                                        systemLocale: macAudioLocale.map(Locale.init(identifier:)), systemAudio: systemAudio,
                                         targetBundle: target, microphoneID: microphoneID, vocabulary: vocabulary,
                                         phoneCall: phoneCall,
                                         onUpdate: { [weak self, weak service] segment, _ in
@@ -42,6 +45,7 @@ final class MeetingAudioCheck {
                     self.speechPreview[segment.source] = String(segment.text.suffix(160))
                 }, onFailure: onFailure)
                 try Task.checkCancellation()
+                if phoneCall && !systemAudio { prepareVoiceSeparation() }
                 isListening = true
                 message = systemAudio ? "Speak and play audio in the selected app."
                     : phoneCall ? "Play speech on the phone speaker and check what Voxstead hears."
@@ -96,5 +100,21 @@ final class MeetingAudioCheck {
 
     func activity(for source: AudioSource) -> AudioActivity {
         capture?.activity(for: source) ?? .waiting
+    }
+
+    private func prepareVoiceSeparation() {
+        guard voiceSetupTask == nil else { return }
+        voiceSetupMessage = "Preparing on-device voice separation…"
+        voiceSetupTask = Task { [weak self] in
+            let message: String
+            do {
+                try await PhoneSpeakerStream.prepareModel()
+                message = "Voice separation is ready."
+            } catch {
+                message = "Voice separation could not prepare. Captions are available. Run the check again to retry."
+            }
+            self?.voiceSetupMessage = message
+            self?.voiceSetupTask = nil
+        }
     }
 }

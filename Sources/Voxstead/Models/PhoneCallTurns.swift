@@ -7,13 +7,15 @@ struct PhoneTimedWord {
 }
 
 struct PhoneCallTurns {
+    static let macAudioSilence = Duration.milliseconds(450)
     private(set) var ownSlot: Int?
     private(set) var callerSlot: Int?
     private(set) var lastRequestedEnd: Double = 0
     private var lastRequestedStart: Double?
     var speakers = PhoneSpeakerSnapshot()
-    var lastMicTranscriptUpdate: ContinuousClock.Instant?
-    var lastMacTranscriptUpdate: ContinuousClock.Instant?
+    private var lastMicSpeechEnd: Double?
+    private(set) var lastMacTranscriptUpdate: ContinuousClock.Instant?
+    private var lastMacTranscriptStart: Double?
     let phaseStart: Double
     let separateInputs: Bool
 
@@ -77,6 +79,21 @@ struct PhoneCallTurns {
         callerSlot = slot
     }
 
+    mutating func observeSeparatedSpeech(_ speech: TranscriptSegment, at time: ContinuousClock.Instant) {
+        guard separateInputs, !speech.text.isEmpty else { return }
+        if speech.source == .microphone {
+            let end = speech.endTime ?? speech.time
+            lastMicSpeechEnd = max(lastMicSpeechEnd ?? end, end)
+        } else if lastMacTranscriptStart.map({ speech.time >= $0 }) ?? true {
+            lastMacTranscriptStart = speech.time
+            lastMacTranscriptUpdate = time
+        }
+    }
+
+    func microphoneSpoke(after speech: TranscriptSegment) -> Bool {
+        lastMicSpeechEnd.map { $0 > (speech.endTime ?? speech.time) + 0.10 } ?? false
+    }
+
     func replyOpportunity(for speech: TranscriptSegment) -> PhoneVoiceSpan? {
         guard let callerSlot, let latest = speakers.latest, latest.slot == callerSlot,
               isNewTurn(start: latest.start, end: latest.end),
@@ -90,7 +107,7 @@ struct PhoneCallTurns {
 
     func macAudioReplyOpportunity(
         for speech: TranscriptSegment, now: ContinuousClock.Instant,
-        lastMacSignal: ContinuousClock.Instant?, lastMicSignal: ContinuousClock.Instant?,
+        lastMacSignal: ContinuousClock.Instant?,
         enabledSince: ContinuousClock.Instant?
     ) -> Range<Double>? {
         guard separateInputs, speech.source == .system, speech.time >= phaseStart,
@@ -98,9 +115,8 @@ struct PhoneCallTurns {
               let lastMacSignal, let lastMacTranscriptUpdate,
               now - lastMacTranscriptUpdate <= .seconds(4),
               enabledSince.map({ lastMacSignal > $0 }) ?? true,
-              (.milliseconds(450)...Duration.seconds(4)).contains(now - lastMacSignal),
-              lastMicSignal.map({ $0 <= lastMacSignal + .milliseconds(100)
-                  && now - $0 >= .milliseconds(350) }) ?? true,
+              (Self.macAudioSilence...Duration.seconds(4)).contains(now - lastMacSignal),
+              !microphoneSpoke(after: speech),
               isNewTurn(start: speech.time - phaseStart, end: end - phaseStart),
               (Self.invitesReply(speech.text) || Self.substantiveTurn(speech.text)) else { return nil }
         return (speech.time - phaseStart)..<(end - phaseStart)

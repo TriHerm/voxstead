@@ -20,6 +20,7 @@ class SpeechCapture {
     private var systemStream: SCStream?
     private var systemOutput: SystemAudioOutput?
     private var tracks: [SpeechTrack] = []
+    private var sharedSpeechOrigin: ContinuousClock.Instant?
     private var whisperRecording: WhisperRecording?
     private var onWhisperResult: ((TranscriptSegment, Bool) -> Void)?
     private var onWhisperFailure: ((CaptureIssue) -> Void)?
@@ -34,8 +35,16 @@ class SpeechCapture {
         tracks.first { $0.source == source }?.feed.activity.signalTime
     }
 
+    func estimatedAudioEnd(for source: AudioSource, at seconds: Double) -> ContinuousClock.Instant? {
+        guard seconds.isFinite, seconds >= 0,
+              let feed = tracks.first(where: { $0.source == source })?.feed,
+              let firstBuffer = feed.activity.startTime, !feed.droppedInput else { return nil }
+        let end = (sharedSpeechOrigin ?? firstBuffer) + .seconds(seconds)
+        return end <= .now ? end : nil
+    }
+
     func start(
-        locale: Locale, systemAudio: Bool, targetBundle: String? = nil, microphoneID: String? = nil,
+        locale: Locale, systemLocale: Locale? = nil, systemAudio: Bool, targetBundle: String? = nil, microphoneID: String? = nil,
         whisper: WhisperEngine? = nil,
         vocabulary: [String] = [], kind: SessionKind = .meeting, phoneCall: Bool = false,
         speakerStream: PhoneSpeakerStream? = nil,
@@ -106,14 +115,18 @@ class SpeechCapture {
             tracks = [mic]
             var system: SpeechTrack?
             if systemFilter != nil {
-                let track = try await SpeechTrack.prepare(locale: language, source: .system,
+                let macLanguage: Locale
+                if let systemLocale, systemLocale != locale { macLanguage = try await Self.supportedLanguage(systemLocale) }
+                else { macLanguage = language }
+                let track = try await SpeechTrack.prepare(locale: macLanguage, source: .system,
                                                           naturalFormat: nil, vocabulary: vocabulary, kind: kind,
                                                           phoneCall: phoneCall)
                 tracks.append(track)
                 system = track
             }
             try Task.checkCancellation()
-            let sharedOrigin = phoneCall && systemAudio ? ContinuousClock.now : nil
+            let sharedOrigin = systemAudio ? ContinuousClock.now : nil
+            sharedSpeechOrigin = sharedOrigin
             for track in tracks {
                 track.listen(onUpdate: onUpdate, onFailure: onFailure,
                              onPhoneWords: track.source == .microphone ? onPhoneWords : nil, timeOrigin: sharedOrigin)
@@ -361,7 +374,7 @@ private final class SpeechTrack {
                 for try await result in transcriber.results {
                     let time = result.range.start.seconds
                     let end = result.range.end.seconds
-                    // Both analyzers count from their own first sample. Align phone tracks to the capture start.
+                    // Both analyzers count from their own first sample. Align them to the capture start.
                     var offset: Double = 0
                     if let timeOrigin, let start = feed.activity.startTime {
                         let elapsed = (start - timeOrigin).components

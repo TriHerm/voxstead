@@ -139,6 +139,21 @@ struct ProviderProfile: Codable, Identifiable, Hashable, Sendable {
     var name = "OpenAI"
     var endpoint = ProviderKind.openAI.baseURL
     var model = ""
+    var lowerReasoningForLiveReplies: Bool?
+
+    var localOllamaRoot: URL? {
+        guard kind == .ollama, let endpoint = try? validatedEndpoint(endpoint),
+              var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+              ["localhost", "127.0.0.1", "::1", "[::1]"].contains(parts.host?.lowercased() ?? ""),
+              ["/v1", "/v1/"].contains(parts.path), parts.query == nil else { return nil }
+        parts.path = ""
+        return parts.url
+    }
+
+    var canPrepareLocalModel: Bool {
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return localOllamaRoot != nil && !model.isEmpty && !model.hasSuffix(":cloud") && !model.hasSuffix("-cloud")
+    }
 }
 
 enum MCPTransportKind: String, Codable, CaseIterable, Sendable {
@@ -161,7 +176,7 @@ enum SettingsPage: String, CaseIterable {
     case personalize = "Personalize", tools = "Tools"
 }
 
-struct WorkspaceSettings: Codable {
+struct WorkspaceSettings: Codable, Sendable {
     var guideDismissed: Bool?
     var guideStep: Int?
     var preferredProviderID: UUID?
@@ -174,6 +189,9 @@ struct WorkspaceSettings: Codable {
     var microphoneID: String?
     var personas: [WritingPersona]?
     var prompts: [QuickPrompt]?
+    var showLiveReplyAlternatives: Bool?
+    var replyStyle: ReplyStyleMemory?
+    var preparationProfiles: [PreparationProfile]?
     var coachingHabit: String?
     var autoDebrief: Bool?
     var autoCoach: Bool?
@@ -181,6 +199,12 @@ struct WorkspaceSettings: Codable {
     var copyDictation = true
     var providers: [ProviderProfile] = []
     var servers: [ServerProfile] = []
+}
+
+struct PreparationProfile: Codable, Identifiable, Sendable {
+    var id = UUID()
+    var name: String
+    var notes: String
 }
 
 struct SessionFolder: Codable, Identifiable, Sendable {
@@ -204,7 +228,7 @@ enum DebriefTemplate: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct WorkspaceDocument: Codable {
+struct WorkspaceDocument: Codable, Sendable {
     var sessions: [VoiceSession] = []
     var settings = WorkspaceSettings()
     var libraryExchanges: [LibraryExchange]?

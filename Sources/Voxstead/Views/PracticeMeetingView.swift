@@ -8,7 +8,7 @@ struct PracticeMeetingState {
     struct Result {
         let title: String
         let text: String
-        var meaning: String?
+        var suggestion: ReplySuggestion?
     }
 }
 
@@ -16,6 +16,7 @@ struct PracticeMeetingView: View {
     @Binding var state: PracticeMeetingState
     let canStart: Bool
     let start: () -> Void
+    let copy: @MainActor (String) -> Void
 
     var body: some View {
         ScrollView {
@@ -59,16 +60,16 @@ struct PracticeMeetingView: View {
                 if let result = state.result {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(result.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(result.text).font(.title3.weight(.medium)).textSelection(.enabled)
-                        if let meaning = result.meaning {
-                            Text("Meaning in Spanish").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            Text(meaning).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        if let suggestion = result.suggestion {
+                            ReplySuggestionView(suggestion: suggestion, copy: copy)
+                        } else {
+                            Text(result.text).font(.title3.weight(.medium)).textSelection(.enabled)
                         }
                     }
                     .padding(17)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                 }
 
                 Divider()
@@ -102,11 +103,8 @@ struct PracticeMeetingView: View {
                 Label("Catch me up", systemImage: "text.alignleft")
             }
             Button {
-                state.result = state.continued
-                    ? PracticeMeetingState.Result(title: "What should I say?", text: "Yes, we agreed on eight thousand for the prototype.",
-                             meaning: "Sí, acordamos ocho mil para el prototipo.")
-                    : PracticeMeetingState.Result(title: "What should I say?", text: "What dates work for the review?",
-                             meaning: "¿Qué fechas les vienen bien para la revisión?")
+                let suggestion = practiceReply
+                state.result = .init(title: "What should I say?", text: suggestion.sentence, suggestion: suggestion)
             } label: {
                 Label("What should I say?", systemImage: "bubble.left.and.text.bubble.right")
             }
@@ -119,6 +117,25 @@ struct PracticeMeetingView: View {
             }
         }
         .buttonStyle(.bordered)
+    }
+
+    private var practiceReply: ReplySuggestion {
+        if state.continued {
+            return .init(sentence: "Yes, we agreed on eight thousand for the prototype.",
+                         meaning: "Sí, acordamos ocho mil para el prototipo.", tone: .direct, alternatives: [
+                .init(tone: .warm, sentence: "Absolutely, we're aligned on eight thousand for the prototype.",
+                      meaning: "Claro, estamos de acuerdo en ocho mil para el prototipo."),
+                .init(tone: .firm, sentence: "The prototype budget we agreed on is eight thousand.",
+                      meaning: "El presupuesto que acordamos para el prototipo es de ocho mil.")
+            ])
+        }
+        return .init(sentence: "What dates work for the review?", meaning: "¿Qué fechas les vienen bien para la revisión?",
+                     tone: .direct, alternatives: [
+                        .init(tone: .warm, sentence: "When would be a good time for everyone to review it?",
+                              meaning: "¿Cuándo les vendría bien a todos revisarlo?"),
+                        .init(tone: .firm, sentence: "Can we settle on a date for the review?",
+                              meaning: "¿Podemos acordar una fecha para la revisión?")
+                     ])
     }
 
     private func transcriptLine(_ timestamp: String, _ speaker: String, _ text: String) -> some View {

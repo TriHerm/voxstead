@@ -3,6 +3,35 @@ import Testing
 @testable import Voxstead
 
 struct MeetingAssistanceTests {
+    @Test func malformedOrDuplicateOptionsDoNotHideThePrimaryReply() throws {
+        let reply = try ReplySuggestion.decode("""
+        {"sentence":"I can check.","meaning":null,"tone":"direct","alternatives":[
+          {"tone":"warm","sentence":"I can check!"},
+          {"tone":"unknown","sentence":"I’ll look into it."},
+          {"tone":"firm","sentence":"Let’s verify the date first."},
+          {"tone":"warm","sentence":"Happy to confirm once I’ve checked."}
+        ]}
+        """, includeMeaning: false, maximumSentences: 1, includeAlternatives: true)
+        #expect(reply.sentence == "I can check.")
+        #expect(reply.alternatives?.map(\.tone) == [.firm, .warm])
+    }
+
+    @Test func replyStyleLearnsOnlyWhenEnabledAndCanForgetChoices() {
+        var memory = ReplyStyleMemory()
+        memory.remember(.firm)
+        #expect(memory.learnedTone == nil)
+        #expect(memory.prompt.isEmpty)
+        memory.enabled = true
+        for _ in 0..<10 { memory.remember(.warm) }
+        #expect(memory.recentTones.count == 8)
+        #expect(memory.learnedTone == .warm)
+        memory.preferredTone = .direct
+        #expect(memory.prompt.contains("Prefer a direct tone"))
+        memory.forgetChoices()
+        #expect(memory.learnedTone == nil)
+        #expect(memory.preferredTone == .direct)
+    }
+
     @Test func languageChoicesIncludeNativeNamesAndSearch() {
         #expect(ExplanationLanguage.all.count > 100)
         #expect(Set(ExplanationLanguage.all.map(\.id)).count == ExplanationLanguage.all.count)
@@ -112,23 +141,25 @@ struct MeetingAssistanceTests {
     @Test func phoneCallWithMacAudioWaitsForRemoteSilenceAndDoesNotInterruptTheMicrophone() throws {
         let now = ContinuousClock.now
         var turns = PhoneCallTurns(phaseStart: 10, separateInputs: true)
-        turns.lastMacTranscriptUpdate = now - .milliseconds(200)
         let question = TranscriptSegment(time: 11, source: .system, text: "Could you confirm the date?", endTime: 12)
         let remote = now - .milliseconds(550)
-        let previousUser = now - .milliseconds(1_200)
+        turns.observeSeparatedSpeech(question, at: now - .milliseconds(200))
+        turns.observeSeparatedSpeech(.init(time: 10, source: .microphone, text: "Hi.", endTime: 10.8), at: now)
+        var interrupted = turns
+        interrupted.observeSeparatedSpeech(.init(time: 12, source: .microphone, text: "Let me check.", endTime: 12.5), at: now)
 
         #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: now - .milliseconds(200),
-                                               lastMicSignal: previousUser, enabledSince: nil) == nil)
+                                               enabledSince: nil) == nil)
+        #expect(interrupted.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
+                                                     enabledSince: nil) == nil)
         #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
-                                               lastMicSignal: now, enabledSince: nil) == nil)
-        #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
-                                               lastMicSignal: previousUser, enabledSince: now) == nil)
+                                               enabledSince: now) == nil)
         let opportunity = try #require(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
-                                                                       lastMicSignal: previousUser, enabledSince: nil))
+                                                                       enabledSince: nil))
         #expect(opportunity == 1..<2)
         turns.markRequested(through: opportunity.upperBound, from: opportunity.lowerBound)
         #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
-                                               lastMicSignal: previousUser, enabledSince: nil) == nil)
+                                               enabledSince: nil) == nil)
     }
 
     @Test func phoneRepliesWaitForTheCallerAndIgnoreRevisedCopiesOfTheSameTurn() throws {

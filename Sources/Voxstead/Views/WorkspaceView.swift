@@ -132,7 +132,7 @@ struct WorkspaceView: View {
                         .buttonStyle(.borderedProminent)
                 }
                 .padding(12).background(.bar)
-            } else if store.hasUnsavedChanges {
+            } else if store.hasUnsavedChanges && store.librarySaveFailed {
                 HStack {
                     Label("Library changes are still in memory.", systemImage: "externaldrive.badge.exclamationmark")
                     Spacer()
@@ -169,7 +169,7 @@ struct WorkspaceView: View {
         case .home:
             WorkspaceHomeView(store: store, canStart: canStart, importText: { showingImport = true })
         case .practice:
-            PracticeMeetingView(state: $practice, canStart: canStart, start: { store.showMeetingSetup = true })
+            PracticeMeetingView(state: $practice, canStart: canStart, start: { store.showMeetingSetup = true }, copy: store.copyText)
                 .navigationTitle("Practice meeting")
         case .libraryAssistant:
             LibraryAssistantView(store: store, draft: $libraryDraft)

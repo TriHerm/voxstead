@@ -8,13 +8,22 @@ struct TransportTests {
 
     @MainActor private final class ReplayCapture: SpeechCapture {
         var receive: ((TranscriptSegment, Bool) -> Void)?
+        var lastSystemSignal: ContinuousClock.Instant?
+        var microphoneLanguage: Locale?
+        var macAudioLanguage: Locale?
 
-        override func start(locale: Locale, systemAudio: Bool, targetBundle: String?, microphoneID: String?,
+        override func lastSignal(for source: AudioSource) -> ContinuousClock.Instant? {
+            source == .system ? lastSystemSignal : nil
+        }
+
+        override func start(locale: Locale, systemLocale: Locale?, systemAudio: Bool, targetBundle: String?, microphoneID: String?,
                             whisper: WhisperEngine?, vocabulary: [String], kind: SessionKind, phoneCall: Bool,
                             speakerStream: PhoneSpeakerStream?, onPhoneWords: ((UUID, [PhoneTimedWord]) -> Void)?,
                             onUpdate: @escaping (TranscriptSegment, Bool) -> Void,
                             onFailure: @escaping @MainActor @Sendable (CaptureIssue) -> Void) async throws {
             receive = onUpdate
+            microphoneLanguage = locale
+            macAudioLanguage = systemLocale
         }
     }
 
@@ -47,6 +56,222 @@ struct TransportTests {
         }
         store.stopCapture()
         try await waitFor { store.captureID == nil }
+    }
+
+
+    @MainActor @Test(arguments: [false, true], [false, true])
+    func liveReplyCompletesWhileOtherModelWorkIsRunning(phone: Bool, manual: Bool) async throws {
+        try await withLiveReplyReplay(phone: phone, automatic: !manual) { store, capture, receive, archived in
+            let meeting = try #require(store.activeMeeting)
+            store.ask(session: archived, prompt: "background work", useTools: false)
+            capture.lastSystemSignal = .now - .milliseconds(520)
+            receive(.init(time: 1, source: .system, text: "Can you confirm the delivery date?", endTime: 3), true)
+            if manual { store.askLive(.suggest, session: meeting) }
+            try await waitFor { store.liveReply != nil || store.runningID == nil }
+            #expect(store.liveReply?.sentence == "I will check the delivery date.")
+            #expect(store.runningID == archived.id)
+            await store.waitForCurrentModelJob()
+            #expect(store.document.sessions.first { $0.id == archived.id }?.exchanges.last?.answer == "Background work finished.")
+        }
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func revisedConversationInvalidatesAReplyBeforeItCanBeSaved(phone: Bool) async throws {
+        try await withLiveReplyReplay(phone: phone) { store, capture, receive, _ in
+            capture.lastSystemSignal = .now - .milliseconds(520)
+            receive(.init(time: 1, source: .system, text: "Can you confirm the old date?", endTime: 3), true)
+            try await waitFor { store.generatingLiveReply }
+            try await Task.sleep(for: .milliseconds(150))
+            receive(.init(time: 3.1, source: .system, text: "Never mind, we canceled it.", endTime: 4), true)
+            #expect(!store.generatingLiveReply)
+            try await Task.sleep(for: .milliseconds(850))
+            #expect(store.liveReply == nil)
+            #expect(store.activeMeeting?.exchanges.isEmpty == true)
+        }
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func onlyNewMicrophoneSpeechInterruptsAnAutomaticCallReply(newSpeech: Bool) async throws {
+        try await withLiveReplyReplay(phone: true) { store, capture, receive, _ in
+            let priorSpeech = TranscriptSegment(time: 1, source: .microphone, text: "I am listening.", endTime: 1.5)
+            receive(priorSpeech, false)
+            try await Task.sleep(for: .milliseconds(650))
+            capture.lastSystemSignal = .now - .milliseconds(520)
+            receive(.init(time: 2, source: .system, text: "Can you confirm the old date?", endTime: 4), true)
+            try await waitFor { store.generatingLiveReply }
+            if newSpeech {
+                receive(.init(time: 4.1, source: .microphone, text: "Let me check.", endTime: 4.5), true)
+                #expect(!store.generatingLiveReply)
+            } else {
+                receive(priorSpeech, true)
+                #expect(store.generatingLiveReply)
+            }
+            try await waitFor { !store.generatingLiveReply }
+            #expect((store.liveReply == nil) == newSpeech)
+            #expect(store.activeMeeting?.exchanges.count == (newSpeech ? 0 : 1))
+        }
+    }
+
+    @MainActor @Test func manualClarificationCanReplaceAnAutomaticReply() async throws {
+        try await withLiveReplyReplay(phone: true) { store, capture, receive, _ in
+            capture.lastSystemSignal = .now - .milliseconds(520)
+            receive(.init(time: 1, source: .system, text: "Can you confirm the old date?", endTime: 3), true)
+            try await waitFor { store.automaticReplyInProgress }
+            let meeting = try #require(store.activeMeeting)
+            store.requestPhoneReply(meeting, focus: .clarify)
+            #expect(!store.automaticReplyInProgress)
+            try await waitFor { store.liveReply?.sentence == "Which date do you mean?" }
+            try await Task.sleep(for: .milliseconds(850))
+            #expect(store.activeMeeting?.exchanges.map(\.answer) == ["Which date do you mean?"])
+        }
+    }
+
+    @MainActor @Test func lastCallerUpdateSchedulesAReplyAfterSilence() async throws {
+        try await withLiveReplyReplay(phone: true) { store, capture, receive, _ in
+            capture.lastSystemSignal = .now
+            receive(.init(time: 1, source: .system, text: "Can you confirm the delivery date?", endTime: 3), true)
+            #expect(!store.generatingLiveReply)
+            try await waitFor { store.liveReply?.sentence == "I will check the delivery date." }
+            #expect(store.activeMeeting?.exchanges.count == 1)
+        }
+    }
+
+    @MainActor @Test func slowLiveReplyExpiresAndReleasesTheManualAction() async throws {
+        try await withLiveReplyReplay(phone: false, automatic: false) { store, _, receive, _ in
+            receive(.init(time: 1, source: .system, text: "Can you confirm the slow deadline?", endTime: 3), true)
+            store.askLive(.suggest, session: try #require(store.activeMeeting))
+            #expect(store.generatingLiveReply)
+            try await waitFor(timeout: .seconds(6)) { !store.generatingLiveReply }
+            #expect(store.liveReplyError == "Reply took too long. Try again.")
+            #expect(store.liveReply == nil)
+            receive(.init(time: 4, source: .system, text: "Can you confirm the delivery date?", endTime: 6), true)
+            store.askLive(.suggest, session: try #require(store.activeMeeting))
+            try await waitFor { store.liveReply?.sentence == "I will check the delivery date." }
+            #expect(store.liveReplyError == nil)
+            #expect(store.activeMeeting?.exchanges.map(\.answer) == ["I will check the delivery date."])
+        }
+    }
+
+    @MainActor @Test(arguments: [ProviderKind.compatible, .anthropic])
+    func apiStreamingShowsACompleteSentenceBeforeTheFinalMessage(kind: ProviderKind) async throws {
+        let (server, port) = try launchFixtureHTTP()
+        defer { server.terminate() }
+        let profile = ProviderProfile(kind: kind, endpoint: "http://127.0.0.1:\(port)/v1", model: "api-stream")
+        var readable = false
+        var completed = false
+        let client = ModelClient(profile: profile, key: "fixture-key", onPreview: {
+            readable = ReplySuggestion.streamedSentence(in: $0) == "I can check the date."
+        })
+        let task = Task {
+            let reply = try await client.reply(system: "Reply in JSON.", prompt: "Can you confirm the date?", tools: [])
+            completed = true
+            return reply
+        }
+        defer { task.cancel() }
+        try await waitFor { readable }
+        #expect(!completed)
+        let output = try await task.value
+        #expect(output.text.contains("Let’s verify the date first."))
+    }
+
+    @Test func explicitStreamingRejectionFallsBackToAFullResponse() async throws {
+        let (server, port) = try launchFixtureHTTP()
+        defer { server.terminate() }
+        let profile = ProviderProfile(kind: .compatible, endpoint: "http://127.0.0.1:\(port)/v1", model: "stream-unsupported")
+        let client = ModelClient(profile: profile, key: "", onPreview: { _ in })
+        let reply = try await client.reply(system: "Reply briefly.", prompt: "Continue.", tools: [])
+        #expect(reply.text == "Fallback worked.")
+    }
+
+    @Test func localOllamaPreparationUsesTheNativeAPIWithoutPromptOrCredentials() async throws {
+        let (server, port) = try launchFixtureHTTP()
+        defer { server.terminate() }
+        var profile = ProviderProfile(kind: .ollama, endpoint: "http://127.0.0.1:\(port)/v1", model: "ollama-local")
+        try await ModelClient(profile: profile, key: "unused-key").prepareLocalOllamaModel()
+        profile.model = "ollama-remote-alias"
+        await #expect(throws: WorkspaceError.self) {
+            try await ModelClient(profile: profile, key: "").prepareLocalOllamaModel()
+        }
+        profile.model = "model:cloud"
+        #expect(!profile.canPrepareLocalModel)
+        profile.model = "ollama-local"
+        profile.endpoint = "https://ollama.com/v1"
+        #expect(!profile.canPrepareLocalModel)
+        profile.endpoint = "http://127.0.0.1:\(port)/proxy/v1"
+        #expect(!profile.canPrepareLocalModel)
+    }
+
+    @Test func lowerLocalReasoningTargetsLiveRepliesAndRecoversOnLegacyServers() async throws {
+        let (server, port) = try launchFixtureHTTP()
+        defer { server.terminate() }
+        var profile = ProviderProfile(kind: .ollama, endpoint: "http://127.0.0.1:\(port)/v1",
+                                      model: "ollama-fast", lowerReasoningForLiveReplies: true)
+        let live = ModelClient(profile: profile, key: "", liveReply: true, onPreview: { _ in })
+        #expect(try await live.reply(system: "Be brief.", prompt: "live reply", tools: []).text == "Reply works.")
+        let regular = ModelClient(profile: profile, key: "")
+        #expect(try await regular.reply(system: "Be brief.", prompt: "general", tools: []).text == "Reply works.")
+        profile.model = "ollama-legacy"
+        let legacy = ModelClient(profile: profile, key: "", liveReply: true, onPreview: { _ in })
+        #expect(try await legacy.reply(system: "Be brief.", prompt: "live reply", tools: []).text == "Reply works.")
+    }
+
+    @MainActor @Test func personalizedLiveReplyStreamsFirstAndSavesItsAlternatives() async throws {
+        let saved = try await withLiveReplyReplay(phone: false, automatic: false, profileModel: "personalized-stream") {
+            store, _, receive, _ in
+            store.updateSettings { $0.replyStyle = ReplyStyleMemory(enabled: true, instructions: "Voy al grano") }
+            store.rememberReplyTone(.warm)
+            receive(.init(time: 1, source: .system, text: "Can you confirm the delivery date?", endTime: 3), true)
+            store.askLive(.suggest, session: try #require(store.activeMeeting))
+            try await waitFor { store.liveReplyPreview == "I can check the date." }
+            #expect(store.generatingLiveReply)
+            #expect(store.activeMeeting?.exchanges.isEmpty == true)
+            try await waitFor(timeout: .seconds(6)) { store.liveReply?.alternatives?.first?.tone == .firm }
+        }
+        #expect(saved.sessions.first?.exchanges.last?.replySuggestion?.alternatives?.first?.sentence == "Let’s verify the date first.")
+        #expect(saved.settings.replyStyle?.learnedTone == .warm)
+    }
+
+    @MainActor @Test func dualInputUsesItsOwnLanguageAndFlushesAudioOnPause() async throws {
+        let saved = try await withLiveReplyReplay(phone: true, automatic: false, macAudioLocale: "es-MX") {
+            store, capture, receive, _ in
+            #expect(capture.microphoneLanguage?.language.languageCode?.identifier == "en")
+            #expect(capture.macAudioLanguage?.identifier(.bcp47) == "es-MX")
+            #expect(store.recognitionLanguage(for: .system) == "es-MX")
+            receive(.init(time: 1, source: .system, text: "¿Me confirmas la fecha?", endTime: 3), true)
+            #expect(store.hasUnsavedChanges)
+            store.pauseOrResumeMeeting()
+            try await waitFor { store.isPaused }
+            #expect(!store.hasUnsavedChanges)
+        }
+        #expect(saved.sessions.first?.segments.last?.text == "¿Me confirmas la fecha?")
+    }
+
+    @discardableResult
+    @MainActor private func withLiveReplyReplay(
+        phone: Bool, automatic: Bool = true, profileModel: String = "live-reply-timing", macAudioLocale: String? = nil,
+        exercise: @MainActor (WorkspaceStore, ReplayCapture, (TranscriptSegment, Bool) -> Void, VoiceSession) async throws -> Void
+    ) async throws -> WorkspaceDocument {
+        let (server, port) = try launchFixtureHTTP()
+        defer { if server.isRunning { server.terminate() } }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = LibraryFile(url: folder.appending(path: "library.json"))
+        let profile = ProviderProfile(kind: .compatible, endpoint: "http://127.0.0.1:\(port)/v1", model: profileModel)
+        let archived = VoiceSession(kind: .meeting, title: "Earlier meeting", segments: [
+            .init(time: 0, source: .system, text: "We discussed the draft.")
+        ])
+        try library.save(WorkspaceDocument(sessions: [archived], settings: .init(providers: [profile])))
+        let capture = ReplayCapture()
+        let store = WorkspaceStore(library: library, makeCapture: { capture })
+        _ = try #require(store.startCapture(.meeting, meetingAudio: true,
+                                           assistance: .init(phoneCall: phone, automaticPhoneReplies: automatic),
+                                           macAudioLocale: macAudioLocale))
+        try await waitFor { store.captureReady }
+        let receive = try #require(capture.receive)
+        try await exercise(store, capture, receive, archived)
+        store.stopCapture()
+        try await waitFor { store.captureID == nil }
+        return try library.load()
     }
 
     @Test func modelCatalogUsesProviderAuthAndPagination() async throws {
@@ -444,8 +669,9 @@ struct TransportTests {
         #expect(try library.load().sessions.first?.meeting?.decisions == ["first-marker", "middle-marker", "last-marker"])
     }
 
-    @MainActor private func waitFor(_ condition: () -> Bool) async throws {
-        for _ in 0..<150 {
+    @MainActor private func waitFor(timeout: Duration = .seconds(3), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(20))
         }

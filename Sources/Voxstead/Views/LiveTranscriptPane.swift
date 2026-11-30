@@ -10,7 +10,7 @@ struct LiveTranscriptPane: View {
     @State private var revision = UUID()
     @State private var missingPair: CaptionLanguagePair?
     @State private var captionStatus: String?
-    @State private var latestSource: (language: String, time: Double)?
+    @State private var latestSource: (language: String, time: Double, input: AudioSource)?
     @State private var translations: [UUID: String] = [:]
     @State private var previews: [AudioSource: Preview] = [:]
     @State private var followLatest = true
@@ -82,7 +82,7 @@ struct LiveTranscriptPane: View {
                         Spacer()
                         Button("Retry") { revision = UUID() }.buttonStyle(.link).font(.caption)
                     }
-                } else if captionsEnabled, let latestSource, let spoken = store.meetingLanguage,
+                } else if captionsEnabled, let latestSource, let spoken = store.recognitionLanguage(for: latestSource.input),
                           CaptionLanguagePair.code(for: latestSource.language) != CaptionLanguagePair.code(for: spoken) {
                     Text("Detected \(CaptionLanguagePair.name(for: latestSource.language)) · Spoken language is set to \(CaptionLanguagePair.name(for: spoken))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -108,6 +108,7 @@ struct LiveTranscriptPane: View {
             latestSource = nil
         }
         .onChange(of: store.meetingLanguage) { _, _ in latestSource = nil }
+        .onChange(of: store.meetingMacAudioLanguage) { _, _ in latestSource = nil }
         .task(id: run) {
             let current = run
             captionStatus = nil
@@ -203,12 +204,12 @@ struct LiveTranscriptPane: View {
     nonisolated private func translate(target: String, run current: Run) async {
         var queue = CaptionQueue()
         let translator = LocalCaptionTranslator(target: target)
-        var lastRecognition: String?
+        var lastRecognition: [AudioSource: String] = [:]
         // Coalesce changes during translation and read the latest speech when the worker is free.
         let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let observer = Task { @MainActor in
             let updates = Observations {
-                (meeting?.segments.last?.id, store.partials, store.meetingLanguage)
+                (meeting?.segments.last?.id, store.partials, store.meetingLanguage, store.meetingMacAudioLanguage)
             }
             for await _ in updates {
                 if Task.isCancelled { break }
@@ -225,9 +226,14 @@ struct LiveTranscriptPane: View {
         var events = changes.makeAsyncIterator()
         while !Task.isCancelled {
             let snapshot = await MainActor.run {
-                guard let meeting, run == current else { return nil as (finals: [TranscriptSegment], partials: [TranscriptSegment], recognition: String?)? }
+                guard let meeting, run == current else {
+                    return nil as (finals: [TranscriptSegment], partials: [TranscriptSegment], recognition: [AudioSource: String])?
+                }
+                var recognition: [AudioSource: String] = [:]
+                recognition[.microphone] = store.recognitionLanguage(for: .microphone)
+                recognition[.system] = store.recognitionLanguage(for: .system)
                 return (finals: Array(meeting.segments.suffix(24)), partials: Array(store.partials.values),
-                        recognition: store.meetingLanguage)
+                        recognition: recognition)
             }
             guard let snapshot else { return }
             if lastRecognition != snapshot.recognition {
@@ -248,7 +254,7 @@ struct LiveTranscriptPane: View {
                 continue
             }
             do {
-                let result = try await translator.translate(work, recognitionLanguage: snapshot.recognition)
+                let result = try await translator.translate(work, recognitionLanguage: snapshot.recognition[work.segment.source])
                 try Task.checkCancellation()
                 await MainActor.run {
                     guard !Task.isCancelled, run == current, meeting != nil else { return }
@@ -256,7 +262,7 @@ struct LiveTranscriptPane: View {
                     case .translation(let text, let source):
                         captionStatus = nil
                         if work.segment.time >= (latestSource?.time ?? 0) {
-                            latestSource = (source, work.segment.time)
+                            latestSource = (source, work.segment.time, work.segment.source)
                         }
                         if work.isPreview {
                             previews[work.segment.source] = Preview(time: work.segment.time, text: text)

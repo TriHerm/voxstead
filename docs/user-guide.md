@@ -37,10 +37,12 @@ The script builds and opens `dist/Voxstead.app` with a local ad hoc signature. U
 1. Choose **Home → Phone call** and select the spoken language. Under **Call audio**, choose **Microphone only** for a phone on speaker near your Mac. For a call on the Mac, select the app playing the call or **Microphone + all Mac audio**. **Check audio** previews the selected inputs.
 2. Under **Caller and preparation notes**, optionally add the caller’s name and notes such as goals, dates, codes, and limits. These notes are pinned above the live captions. Replies default to English with an optional meaning in Spanish.
 3. Choose **Start listening**. With Mac audio, the microphone is labeled **You** and the app audio is labeled **Caller**. With microphone-only audio, say a few words and choose **That’s me** beside your line. That mode uses a local model that downloads the first time. After a pause, mark your voice again in microphone-only mode.
-4. Use **What should I say?** or **⌘⌥3** for up to two short sentences. **Clarify** gives you a question to ask aloud and **Simpler** rephrases a suggested answer. With a provider connected, **Suggest replies automatically** starts enabled in setup and remembers your setup choice. The live **Auto replies** switch controls the current call. A completed reply stays visible while you speak. The reply menu also offers a phrase to ask for a moment.
+4. Use **What should I say?** or **⌘⌥3** for up to two short sentences. **Clarify** gives you a question to ask aloud and **Simpler** rephrases a suggested answer. With a provider connected, **Suggest replies automatically** starts enabled in setup and remembers your setup choice. The live **Auto replies** switch controls the current call. A completed reply stays visible while you speak. Choose **Give me a moment** in the reply menu or press **⌘⌥4** for a phrase you can use immediately, even while the provider is working.
 5. **End & recap** finishes the transcript and opens a recap with agreements, dates, open requirements, and next steps. Choose **End without recap** from the arrow to save the call for later.
 
 The Mac transcribes audio and estimates who spoke from the selected microphone. Similar or overlapping voices can be ambiguous. To correct a label, right-click the line where you spoke and choose **Mark this voice as mine**. The transcript is saved in your library. Suggestions send recent text and your preparation notes to your selected AI provider. Generating a recap sends the finished transcript.
+
+With a phone on speaker, **Check audio** also prepares on-device voice separation in the background. With Mac audio, set **Mac audio language** separately from **Microphone language** when you and the caller use different languages. Each input uses its selected language until you change it. Under preparation notes, **Preparation profiles** lets you save and reapply goals, known details, and limits for recurring calls or meetings.
 
 ## Speaking across languages
 
@@ -50,6 +52,8 @@ During a call, open **Phrases** (the book button). Under **Phrase my thought**, 
 
 The same book button has four offline phrases for asking someone to repeat, slow down, give an example, or give you time to think. Choose from English, Spanish, French, Portuguese and German for the phrase and its meaning. To rehearse before a call, open **Home → Try an example → Practice a phrase** and choose **Listen slowly**.
 
+When the provider returns multiple tones, use the picker above the phrase to switch between them. **Copy phrase** and **Simpler** use the selected wording. The first valid phrase can appear while a streaming provider prepares its translation and alternatives. **Settings → Personalize → Live replies** lets you turn alternatives off or open **Reply style memory**. Enable it to use a preferred tone, add up to three examples you wrote, or let Voxstead learn tone from phrases you copy. The app stores the memory locally and sends its style preferences to the provider for live suggestions while enabled. You can edit the examples or forget learned tones there.
+
 ## Live meetings
 
 1. Choose **Start a meeting** and select the microphone, all Mac audio, or a running app alongside the microphone. For a browser call, choose the browser playing it. Voxstead captures the selected audio locally and does not send a bot to the call. macOS can request microphone and Screen & System Audio Recording access. Use **Check audio** for a temporary preview of what Voxstead hears. Under **Language**, choose the language people will speak and add any specific names or terms. Turn on **Translate live captions** to choose the output language. Prepare the Apple language assets there when prompted.
@@ -58,6 +62,8 @@ The same book button has four offline phrases for asking someone to repeat, slow
 2. **Preparation notes** lets you write goals and ask for an opening line, a question, and a next step before recording. In the live panel, **Explain** uses your preferred language, **Catch me up** starts with the finalized transcript and remembers its place for later recaps in the meeting language. **Recap from start** revisits the whole transcript. **What should I say?** uses recent speech, relevant earlier excerpts and the latest recap when available to suggest one short phrase in the language of the conversation. **Language support** can show its meaning below, and **Copy phrase** copies the phrase on its own. The live caption switch translates supported speech on-device from the recognized text, including previews of speech that is still in progress. You can change the caption language in the transcript header. Use **Window options** in the live panel to pin it above other windows or use the compact meeting layout. Use **⌘⇧L** in Voxstead to reopen the live panel.
 
    Click the timestamp under the quick actions to open the latest part of the transcript covered by the saved recap.
+
+   A live suggestion can run while a recap or another question is in progress. A manual suggestion replaces an automatic request. Voxstead waits up to four seconds for the first phrase. Once a streaming provider sends a complete phrase, you can copy it immediately while Voxstead waits up to eight seconds total for its meaning and other tones.
 
    If the conversation changes language, pause the meeting, pick the new **Spoken language**, and resume. The new setting applies to the rest of the recording.
 3. **Scan now** checks the recent transcript for useful follow-up cards, such as unresolved questions. Optional automatic scans check new transcript text about every 45 seconds while the meeting is recording. Mark a card resolved or dismiss it from its menu. Under Debrief, the card history links to the supporting transcript. Asking and scanning send excerpts to the selected provider.
@@ -69,6 +75,8 @@ The transcript identifies microphone and Mac audio separately. Remote participan
 ## Providers and MCP
 
 Add profiles in **Settings → AI providers**. Enter your API key when required, then use **Browse available models** to search the provider’s catalog. You can also enter a model ID manually; base URLs are under **Advanced**. Catalog availability does not guarantee chat/tool compatibility, so **Test connection** sends a short test prompt. Supported profiles include OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, and other Chat Completions-compatible endpoints.
+
+For an installed model on a local Ollama connection, use **Prepare reply model** before a meeting or call. **Check audio** also starts preparation in the background. Ollama receives the model ID and a request to keep it loaded for five minutes. In the Ollama provider settings, **Reduce reasoning for live replies** can shorten the wait for models that support it. Other AI actions continue to use the model’s default reasoning.
 
 Under **Settings → Tools**, add a **Local process (stdio)** using an absolute executable path and one argument per line, or **Streamable HTTP** using a full server URL and an optional bearer token. Local processes run with your permissions. **Test connection** shows the advertised tools.
 
@@ -96,7 +104,9 @@ In a second terminal, read the local macOS log while testing meeting or call rep
 log stream --style compact --predicate 'subsystem == "labs.triherm.voxstead" AND category == "LiveReplyTiming"'
 ```
 
-Each completed job reports milliseconds spent scheduling the reply, preparing the request, and waiting for the first readable sentence. Manual suggestions measure from request entry. Automatic meeting and Mac-audio suggestions also report timing from a recognized transcript update when available. This measures when a sentence is ready for display. It excludes acoustic recognition delay and screen rendering. The log records timings, mode, and outcome without speech, reply text, or credentials.
+Each started job reports milliseconds spent scheduling the reply, preparing the request, and waiting for the first readable sentence. Manual suggestions measure from request entry. Automatic suggestions report timing from a recognized transcript update when available. The `estimated_audio_end_to_reply_ms` field uses the audio buffer clock and the recognized turn's end time when available. It estimates the time to a sentence ready for display. Screen rendering and input-device delay need separate measurement. `timed_out` reports an expired request. Check `time_to_reply_ms` to see whether a complete phrase arrived before alternatives or a translation timed out. The log records timings, mode, and outcome without speech, reply text, or credentials.
+
+For a real-call check, sample English and Spanish from a browser and a native calling app. Try withdrawing a question and speaking over a slow reply. Compare model cold and warm runs, and one phrase against alternative tones. Count lost turns alongside timed replies. Use the share of expected turns that got a useful phrase within 2.5 seconds and note any incorrect names, numbers, or commitments.
 
 [Product research notes](analysis-cluinn.md) · [MIT license](../LICENSE)
 

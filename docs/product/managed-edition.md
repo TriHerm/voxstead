@@ -34,6 +34,10 @@ Keep MCP optional and retain per-call approval in both editions. No cloud librar
 
 Local tests and synthetic fixtures are engineering checks, not customer or revenue validation.
 
+The development app supports reusable preparation profiles, alternative reply tones, and opt-in style memory. Test those flows in the pilot with the first usable phrase as the latency milestone and the selected alternative as a separate quality signal.
+
+Set `VOXSTEAD_EDITION=managed`, `VOXSTEAD_BUILD_CONFIGURATION=release`, and `VOXSTEAD_SIGN_IDENTITY` to a Developer ID Application identity when creating a managed bundle with `script/build_and_run.sh --build-only`. That mode disables ChatGPT plan usage in the bundle and verifies the certificate. Apple notarization, installer and update testing, and the hosted service remain separate release steps.
+
 
 ## Subscription model with ChatGPT connections
 
