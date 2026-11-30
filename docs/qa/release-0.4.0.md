@@ -6,7 +6,7 @@ This release covers the macOS Apple Silicon app distributed through GitHub and H
 
 | Check | Evidence |
 | --- | --- |
-| Live reply regressions | The transport suite verifies that live suggestions run alongside other requests, discard superseded turns, and release the action after a timeout. It also verifies streaming, alternative tones, style memory, and fallback for Ollama servers that reject the optional reasoning setting. |
+| Live reply regressions | The transport suite verifies that live suggestions run alongside other requests, discard superseded turns, and release the action after a timeout. It also verifies streaming, alternative tones, style memory, and fallback for Ollama servers that reject the optional reasoning setting. A paired audio regression checks that near-synchronous copies of the caller's words picked up by the microphone do not cancel a suggestion, while a new spoken reply still cancels it. |
 | Audio and language | Run Swift Testing with the English and Spanish speech fixtures, the two-voice fixture, and the translation flag. On macOS 27.2.1, the selected-microphone check verified that the built-in input delivered audio without changing the system default Bluetooth input. |
 | Library compatibility | Run the legacy decode and background writer tests. Before trying the candidate against an existing workspace, back up the library. Check that sessions, preferences, and the selected AI provider still appear after relaunch. |
 | Live audio | Exercise an English question and a Spanish question over system audio. Pause and change the Mac audio language between runs. Confirm the intended reply and confirm that a withdrawn question cannot save a later reply. |

@@ -112,6 +112,21 @@ struct TransportTests {
         }
     }
 
+    @MainActor @Test func speakerEchoDoesNotInterruptAnAutomaticCallReply() async throws {
+        try await withLiveReplyReplay(phone: true) { store, capture, receive, _ in
+            capture.lastSystemSignal = .now - .milliseconds(520)
+            receive(.init(time: 2, source: .system, text: "Can you confirm the delivery date?", endTime: 4), false)
+            try await waitFor { store.generatingLiveReply }
+
+            receive(.init(time: 2.12, source: .microphone, text: "Can you confirm the delivery date", endTime: 4.3), false)
+            let replySurvivedEcho = store.generatingLiveReply
+            #expect(replySurvivedEcho)
+            receive(.init(time: 2.12, source: .microphone, text: "Can you confirm the delivery date?", endTime: 4.32), true)
+            try await waitFor { store.liveReply?.sentence == "I will check the delivery date." }
+            #expect(store.activeMeeting?.exchanges.count == 1)
+        }
+    }
+
     @MainActor @Test func manualClarificationCanReplaceAnAutomaticReply() async throws {
         try await withLiveReplyReplay(phone: true) { store, capture, receive, _ in
             capture.lastSystemSignal = .now - .milliseconds(520)

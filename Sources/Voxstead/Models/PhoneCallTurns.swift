@@ -13,7 +13,7 @@ struct PhoneCallTurns {
     private(set) var lastRequestedEnd: Double = 0
     private var lastRequestedStart: Double?
     var speakers = PhoneSpeakerSnapshot()
-    private var lastMicSpeechEnd: Double?
+    private var latestMicrophoneSpeech: TranscriptSegment?
     private(set) var lastMacTranscriptUpdate: ContinuousClock.Instant?
     private var lastMacTranscriptStart: Double?
     let phaseStart: Double
@@ -83,7 +83,10 @@ struct PhoneCallTurns {
         guard separateInputs, !speech.text.isEmpty else { return }
         if speech.source == .microphone {
             let end = speech.endTime ?? speech.time
-            lastMicSpeechEnd = max(lastMicSpeechEnd ?? end, end)
+            if let latestMicrophoneSpeech, end < (latestMicrophoneSpeech.endTime ?? latestMicrophoneSpeech.time) {
+                return
+            }
+            latestMicrophoneSpeech = speech
         } else if lastMacTranscriptStart.map({ speech.time >= $0 }) ?? true {
             lastMacTranscriptStart = speech.time
             lastMacTranscriptUpdate = time
@@ -91,7 +94,17 @@ struct PhoneCallTurns {
     }
 
     func microphoneSpoke(after speech: TranscriptSegment) -> Bool {
-        lastMicSpeechEnd.map { $0 > (speech.endTime ?? speech.time) + 0.10 } ?? false
+        guard let microphone = latestMicrophoneSpeech else { return false }
+        let callerEnd = speech.endTime ?? speech.time
+        let microphoneEnd = microphone.endTime ?? microphone.time
+        guard microphoneEnd > callerEnd + 0.10 else { return false }
+
+        // Separate recognizers can revise the timing of the same speech picked up by the speakers and mic.
+        guard abs(microphone.time - speech.time) <= 0.35, microphoneEnd <= callerEnd + 0.75 else { return true }
+        let callerWords = speech.text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        let microphoneWords = microphone.text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        let sharedLength = min(callerWords.count, microphoneWords.count)
+        return sharedLength < 3 || callerWords.prefix(sharedLength) != microphoneWords.prefix(sharedLength)
     }
 
     func replyOpportunity(for speech: TranscriptSegment) -> PhoneVoiceSpan? {

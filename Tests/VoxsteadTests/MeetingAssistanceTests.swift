@@ -147,6 +147,8 @@ struct MeetingAssistanceTests {
         turns.observeSeparatedSpeech(.init(time: 10, source: .microphone, text: "Hi.", endTime: 10.8), at: now)
         var interrupted = turns
         interrupted.observeSeparatedSpeech(.init(time: 12, source: .microphone, text: "Let me check.", endTime: 12.5), at: now)
+        var echo = turns
+        echo.observeSeparatedSpeech(.init(time: 11.12, source: .microphone, text: "Could you confirm the", endTime: 12.3), at: now)
 
         #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: now - .milliseconds(200),
                                                enabledSince: nil) == nil)
@@ -157,6 +159,8 @@ struct MeetingAssistanceTests {
         let opportunity = try #require(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
                                                                        enabledSince: nil))
         #expect(opportunity == 1..<2)
+        #expect(echo.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
+                                              enabledSince: nil) == opportunity)
         turns.markRequested(through: opportunity.upperBound, from: opportunity.lowerBound)
         #expect(turns.macAudioReplyOpportunity(for: question, now: now, lastMacSignal: remote,
                                                enabledSince: nil) == nil)
