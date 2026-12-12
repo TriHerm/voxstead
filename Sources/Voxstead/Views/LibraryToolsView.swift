@@ -141,6 +141,7 @@ struct CoachView: View {
                 get: { store.document.settings.autoCoach == true },
                 set: { value in store.updateSettings { $0.autoCoach = value } }
             ))
+            .disabled(store.selectedProvider == nil)
             Text("Automatic reviews send transcript excerpts to the selected provider.")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()

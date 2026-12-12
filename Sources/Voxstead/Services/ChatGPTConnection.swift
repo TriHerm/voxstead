@@ -67,7 +67,7 @@ actor ChatGPTConnection {
     }
 
     func accessToken(_ id: UUID) async throws -> String {
-        guard Bundle.main.object(forInfoDictionaryKey: "VoxsteadAllowsChatGPTPlan") as? Bool != false else {
+        guard AppEdition.current == .oss, Bundle.main.object(forInfoDictionaryKey: "VoxsteadAllowsChatGPTPlan") as? Bool != false else {
             throw WorkspaceError("ChatGPT plan usage is not enabled for this edition. Choose another provider.")
         }
         guard let credentials = try read(id), credentials.connected else { throw WorkspaceError("Sign in to ChatGPT in Settings → AI providers.") }

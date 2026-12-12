@@ -13,7 +13,7 @@ struct ChatGPTConnectionView: View {
     @State private var loopback: ChatGPTLoopback?
     @State private var confirmDisconnect = false
 
-    static var available: Bool { Bundle.main.object(forInfoDictionaryKey: "VoxsteadAllowsChatGPTPlan") as? Bool == true }
+    static var available: Bool { AppEdition.allowsChatGPTPlan }
     private var active: Bool { credentials?.connected == true }
     private var busy: Bool { restoring || work != nil || store.runningID != nil || store.liveAutomationEnabled }
 
@@ -166,6 +166,8 @@ struct ChatGPTConnectionView: View {
             defer { work = nil }
             do {
                 let revoked = try await ChatGPTConnection.shared.disconnect(profile.id)
+                LocalAIUsage.shared.setEnabled(false, for: profile.id)
+                if store.providerID == profile.id { store.providerID = nil }
                 credentials = try await ChatGPTConnection.shared.read(profile.id)
                 models = []
                 status = revoked ? "Disconnected. Your transcripts are unchanged." : "Signed out locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings as well."

@@ -27,6 +27,10 @@ struct LibraryFile: Sendable {
         guard Set(document.sessions.map(\.id)).count == document.sessions.count else {
             throw WorkspaceError("The backup contains duplicate sessions.")
         }
+        let ids = document.settings.providers.map(\.id) + document.settings.servers.map(\.id)
+        guard Set(ids).count == ids.count else {
+            throw WorkspaceError("The backup contains duplicate connection identifiers.")
+        }
         return document
     }
 
@@ -86,5 +90,32 @@ final class LibraryWriter: @unchecked Sendable {
         if let writtenRevision, revision <= writtenRevision { return }
         try file.save(document)
         writtenRevision = revision
+    }
+}
+
+extension WorkspaceDocument {
+    /// A backup may come from a different Mac. Only reuse Keychain references for known destinations.
+    func preparedForRestore(existing: WorkspaceSettings) -> WorkspaceDocument {
+        var copy = self
+        copy.settings.preferredProviderID = nil
+        copy.settings.aiDisabled = true
+        copy.settings.pauseAutomaticAI()
+        copy.settings.providers = settings.providers.map { profile in
+            var restored = profile
+            if !existing.providers.contains(where: {
+                $0.id == profile.id && $0.kind == profile.kind && $0.endpoint == profile.endpoint
+            }) { restored.id = UUID() }
+            return restored
+        }
+        copy.settings.servers = settings.servers.map { server in
+            var restored = server
+            restored.enabled = false
+            if !existing.servers.contains(where: {
+                $0.id == server.id && $0.transport == server.transport && $0.address == server.address
+                    && $0.arguments == server.arguments && $0.environmentName == server.environmentName
+            }) { restored.id = UUID() }
+            return restored
+        }
+        return copy
     }
 }

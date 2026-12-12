@@ -4,6 +4,7 @@ import Foundation
 struct ChatGPTResponseStream {
     private var eventData = ""
     private var bytes = 0
+    private(set) var usage = ResponseUsage()
 
     mutating func accept(line: String, onDelta: ((String) -> Void)? = nil) throws -> [[String: Any]]? {
         bytes += line.utf8.count
@@ -26,6 +27,7 @@ struct ChatGPTResponseStream {
             guard response["status"] as? String == "completed", let output = response["output"] as? [[String: Any]] else {
                 throw WorkspaceError("ChatGPT did not finish the response.")
             }
+            usage.merge(response["usage"])
             return output
         case "response.failed", "response.incomplete", "error":
             let error = response["error"] as? [String: Any] ?? event["error"] as? [String: Any] ?? event

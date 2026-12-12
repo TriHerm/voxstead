@@ -206,7 +206,7 @@ struct LibraryTests {
         #expect(store.visibleSessions.map(\.title) == ["Shopping"])
         document.settings.preferredProviderID = UUID()
         try file.save(document)
-        #expect(WorkspaceStore(library: file).providerID == first.id)
+        #expect(WorkspaceStore(library: file).providerID == nil)
     }
 
     @Test @MainActor func guideResumesSkipsAndReopensWithoutRecording() throws {

@@ -19,7 +19,7 @@ struct SessionView: View {
     private var hasTranscript: Bool { !session.segments.isEmpty || (active && !store.partials.isEmpty) }
     private var canAsk: Bool { !active || session.kind == .meeting }
     private var running: Bool { store.runningID == session.id }
-    private var provider: ProviderProfile? { store.document.settings.providers.first { $0.id == store.providerID } }
+    private var provider: ProviderProfile? { store.selectedProvider }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -268,7 +268,7 @@ struct SessionView: View {
             .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if canAsk, !store.document.settings.providers.isEmpty { composer }
+            if canAsk, provider != nil { composer }
         }
     }
 
@@ -276,13 +276,7 @@ struct SessionView: View {
         VStack(alignment: .leading, spacing: 10) {
             if provider?.kind == .chatGPT { ChatGPTUsageLabel() }
             HStack {
-                Picker("Provider", selection: $store.providerID) {
-                    ForEach(store.document.settings.providers) { profile in
-                        Text(profile.name).tag(Optional(profile.id))
-                    }
-                }
-                .fixedSize()
-                .disabled(store.runningID != nil)
+                ProviderPicker(store: store).frame(maxWidth: 310)
                 if store.document.settings.servers.contains(where: \.enabled) {
                     Toggle("Use MCP", isOn: $withTools)
                         .disabled(store.runningID != nil)
@@ -304,7 +298,7 @@ struct SessionView: View {
                     .disabled(!hasTranscript || store.runningID != nil || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let provider {
-                Text("Sending shares transcript excerpts and up to four previous exchanges with \(provider.name).")
+                Text("Sending shares transcript excerpts and up to four previous exchanges with \(provider.name). \(provider.usageDescription)")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

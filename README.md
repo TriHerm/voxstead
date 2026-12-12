@@ -49,4 +49,4 @@ Install Xcode with Swift 6.2 or later, then run from the repository root:
 ./script/build_and_run.sh
 ```
 
-Run the tests with `xcrun swift test`. See the [build instructions](docs/user-guide.md#run-locally) for packaging and the [MIT license](LICENSE) for reuse.
+With full Xcode selected, run the tests with `xcrun swift test`. The [0.5.0 preview](docs/qa/release-0.5.0.md) packages offline multilingual dictation and adds optional local AI usage counts. See the [build instructions](docs/user-guide.md#run-locally) for packaging and the [MIT license](LICENSE) for reuse.

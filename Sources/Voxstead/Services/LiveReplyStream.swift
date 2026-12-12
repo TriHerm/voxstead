@@ -5,6 +5,7 @@ struct LiveReplyStream {
     let anthropic: Bool
     private var fields: [Substring] = []
     private(set) var text = ""
+    private(set) var usage = ResponseUsage()
     private(set) var receivedFinishReason = false
 
     init(anthropic: Bool) { self.anthropic = anthropic }
@@ -23,7 +24,9 @@ struct LiveReplyStream {
               event["error"] == nil || event["error"] is NSNull, event["type"] as? String != "error" else {
             throw WorkspaceError("The provider interrupted the live reply.")
         }
+        usage.merge(event["usage"])
         if anthropic {
+            usage.merge((event["message"] as? [String: Any])?["usage"])
             if event["type"] as? String == "message_stop" { return true }
             let block = event["content_block"] as? [String: Any]
             if block?["type"] as? String == "tool_use" {

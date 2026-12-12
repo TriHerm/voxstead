@@ -24,3 +24,15 @@ jobs:
         run: xcrun swift test
       - name: Build app bundle
         run: bash script/build_and_run.sh --build-only
+      - name: Check release packaging scripts and managed build guard
+        run: |
+          for file in script/*.sh; do bash -n "$file"; done
+          if VOXSTEAD_EDITION=managed VOXSTEAD_BUILD_CONFIGURATION=release VOXSTEAD_SIGN_IDENTITY="" ./script/build_and_run.sh --build-only; then
+            echo "A managed build must reject a missing Developer ID"
+            exit 1
+          fi
+      - name: Exercise the offline release and mount the DMG
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          VOXSTEAD_BUILD_CONFIGURATION=release ./script/build_and_run.sh --build-only
+          ./script/package_dmg.sh --preview
