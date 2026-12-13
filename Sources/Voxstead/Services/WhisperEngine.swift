@@ -8,11 +8,23 @@ struct WhisperEngine: Sendable {
 
     static let directory = URL.applicationSupportDirectory.appending(path: "Voxstead/Speech")
 
+    static var bundled: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "VoxsteadIncludesWhisper") as? Bool == true
+    }
+
     static var installed: WhisperEngine? {
-        let executable = directory.appending(path: "whisper-cli-v1.9.5")
-        let model = directory.appending(path: "ggml-base.bin")
+        resolve(bundle: Bundle.main.bundleURL, local: directory, useBundle: bundled || AppEdition.current == .managed)
+    }
+
+    // A packaged release must never run a replacement helper from Application Support.
+    static func resolve(bundle: URL, local: URL, useBundle: Bool) -> WhisperEngine? {
+        let bin = useBundle ? bundle.appending(path: "Contents/MacOS") : local
+        let resources = useBundle ? bundle.appending(path: "Contents/Resources") : local
+        let executable = bin.appending(path: "whisper-cli-v1.9.5")
+        let model = resources.appending(path: "ggml-base.bin")
         guard FileManager.default.isExecutableFile(atPath: executable.path),
-              FileManager.default.isReadableFile(atPath: model.path) else { return nil }
+              FileManager.default.isReadableFile(atPath: model.path),
+              (try? model.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 147_951_465 else { return nil }
         return WhisperEngine(executable: executable, model: model)
     }
 

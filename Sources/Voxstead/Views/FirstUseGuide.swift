@@ -52,7 +52,7 @@ struct FirstUseGuide: View {
             Text("Reopen this guide anytime from Getting started in the sidebar.")
                 .font(.caption).foregroundStyle(.secondary).padding(.top, 12)
         }
-        .padding(26).frame(width: 560, height: 510)
+        .padding(26).frame(width: 560, height: step == 0 ? 450 : 510)
         .interactiveDismissDisabled()
         .task(id: step) {
             if step == 1 { locales = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) } }
@@ -61,16 +61,16 @@ struct FirstUseGuide: View {
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Follow a conversation, catch up on what you missed, and find the words to respond.")
+            Text("Get live captions on your Mac or practice a bilingual conversation with a built-in example.")
                 .font(.title3).fixedSize(horizontal: false, vertical: true)
-            feature("Start with your audio", "Choose your microphone and check that Voxstead can hear you and your calling app.", "video")
-            feature("Try a bilingual example", "Practice using Explain, Catch me up, and What should I say? without opening a call.", "play.rectangle")
+            feature("Before you start", "Check your microphone, choose the spoken language and add any notes you want to keep in view.", "waveform")
+            feature("Your conversation stays in your library", "Captions work without an account. Suggested replies and recaps share text with the AI provider you select.", "internaldrive")
             HStack(spacing: 10) {
-                Button("Start a meeting") { store.finishGuide(.meeting) }
+                Button("Try an example") { store.finishGuide(.practice) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                Button("Try an example") { store.finishGuide(.practice) }
-                    .buttonStyle(.bordered)
+                Button("Phone call") { store.finishGuide(.phoneCall) }
+                Button("Start a meeting") { store.finishGuide(.meeting) }
             }
             .controlSize(.large)
         }
@@ -92,7 +92,7 @@ struct FirstUseGuide: View {
                 }
             }
             Text(WhisperEngine.installed != nil
-                 ? "Automatic detects the dominant language of each clip. Live meetings use a separate language setting."
+                 ? "Automatic detects the language of each clip on this Mac. Live meetings have a separate language setting."
                  : "Choose a supported language for on-device recognition. Automatic language detection is not installed on this Mac.")
                 .font(.callout).foregroundStyle(.secondary)
             Toggle("Copy finished dictations to the clipboard", isOn: Binding(

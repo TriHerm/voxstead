@@ -12,6 +12,13 @@ struct PersonalizeView: View {
     var body: some View {
         Form {
             Section("Dictation output") {
+                if store.document.settings.hasDictationAI {
+                    Toggle("Apply translation and writing styles automatically", isOn: Binding(
+                        get: { store.selectedProvider != nil && store.document.settings.pauseDictationAI != true },
+                        set: { value in store.updateSettings { $0.pauseDictationAI = !value } }
+                    ))
+                    .disabled(store.selectedProvider == nil)
+                }
                 ExplanationLanguagePicker(selection: Binding(
                     get: { store.document.settings.translationLanguage ?? "" },
                     set: { value in store.updateSettings { $0.translationLanguage = value } }

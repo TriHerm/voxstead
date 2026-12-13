@@ -20,7 +20,10 @@ struct MeetingSetupView: View {
     @State private var speechTerms = ""
     @State private var prepAnswer: String?
     @State private var callLocale = "en-US"
-    @AppStorage("suggestRepliesDuringCapture") private var automaticReplies = true
+    private var automaticReplies: Bool {
+        guard let provider = store.selectedProvider else { return false }
+        return store.document.settings.automaticReplyProviderID == provider.id
+    }
     @State private var callerName = ""
     @State private var localModelPreparation: ReplyModelPreparation?
 
@@ -309,15 +312,21 @@ struct MeetingSetupView: View {
             Label("Suggested replies", systemImage: "text.bubble").font(.headline)
                 .accessibilityAddTraits(.isHeader)
             if let provider = store.selectedProvider {
-                Toggle("Suggest replies automatically", isOn: $automaticReplies).toggleStyle(.switch)
+                Toggle("Suggest replies automatically", isOn: Binding(
+                    get: { automaticReplies },
+                    set: { enabled in store.updateSettings { $0.automaticReplyProviderID = enabled ? provider.id : nil } }
+                )).toggleStyle(.switch)
+                Text(automaticReplies
+                     ? "Voxstead sends recent speech and notes to \(provider.name) for each suggestion. \(provider.usageDescription)"
+                     : "Ask for a reply to share recent speech and notes with \(provider.name). \(provider.usageDescription)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 ExplanationLanguagePicker(selection: $replyLanguage, label: "Say my reply in", allowsOriginal: true,
                                           originalLabel: "Conversation language")
                 Toggle("Show the meaning of replies", isOn: $includeMeaning)
                 if !translateCaptions && (includeMeaning || !phoneCall) {
                     ExplanationLanguagePicker(selection: $explanationLanguage, label: "Explain in")
                 }
-                Text("Reply suggestions share recent speech and your notes with \(provider.name).")
-                    .font(.caption).foregroundStyle(.secondary)
                 if provider.canPrepareLocalModel { localReplyModelControls(provider) }
             } else {
                 Text("Captions work on this Mac. Connect a provider in Settings for suggested replies.")

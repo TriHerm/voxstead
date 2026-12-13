@@ -79,17 +79,29 @@ final class WorkspaceStore {
         sessionSections[sessionID] = section
     }
 
+    var availableProviders: [ProviderProfile] {
+        document.settings.availableProviders(allowsChatGPT: AppEdition.allowsChatGPTPlan)
+    }
+
     var providerID: UUID? {
-        didSet {
-            if oldValue != providerID {
-                cancelPendingMeetingReply()
-                cancelLiveReply()
-            }
-            guard document.settings.preferredProviderID != providerID else { return }
-            document.settings.preferredProviderID = providerID
+        get { document.settings.initialProviderID(allowsChatGPT: AppEdition.allowsChatGPTPlan) }
+        set {
+            if let newValue, !availableProviders.contains(where: { $0.id == newValue && !$0.model.isEmpty }) { return }
+            if providerID != newValue { resetAutomaticAI() }
+            document.settings.preferredProviderID = newValue
+            document.settings.aiDisabled = newValue == nil
             persist()
         }
     }
+
+    private func resetAutomaticAI() {
+        cancelPendingMeetingReply()
+        cancelLiveReply()
+        setLiveAutomation(false)
+        autoReplyProviderID = nil
+        document.settings.pauseAutomaticAI()
+    }
+
     var sessionFilter: SessionKind?
     var folderFilter: UUID?
     var notice: String?
@@ -113,7 +125,7 @@ final class WorkspaceStore {
     var guidedDictationID: UUID?
     private var firstLaunch = false
     private var guideAction: GuideAction?
-    enum GuideAction { case dictation, meeting, practice, workspace }
+    enum GuideAction { case dictation, meeting, phoneCall, practice, workspace }
 
     func presentFirstUseGuide() {
         guard firstLaunch || (document.settings.guideStep != nil && document.settings.guideDismissed != true),
@@ -142,6 +154,7 @@ final class WorkspaceStore {
         switch action {
         case .dictation: guidedDictationID = startCapture(.dictation)
         case .meeting: showMeetingSetup = true
+        case .phoneCall: openPhoneCallSetup()
         case .practice: destination = .practice
         default: break
         }
@@ -274,7 +287,6 @@ final class WorkspaceStore {
             libraryRecoveryNeeded = true
             self.error = "Could not read the library. Choose a Voxstead backup to recover your workspace."
         }
-        providerID = document.settings.providers.first { $0.id == document.settings.preferredProviderID }?.id ?? document.settings.providers.first?.id
     }
 
     var visibleSessions: [VoiceSession] {
@@ -313,7 +325,8 @@ final class WorkspaceStore {
     }
 
     var selectedProvider: ProviderProfile? {
-        document.settings.providers.first { $0.id == providerID }
+        let id = providerID
+        return availableProviders.first { $0.id == id }
     }
 
     var dictationLanguage: String {
@@ -559,7 +572,7 @@ final class WorkspaceStore {
     func stopCapture(withPhoneRecap: Bool) {
         guard finishing == nil, let id = captureID else { return }
         let phoneCall = activeMeeting?.meeting?.assistance?.isPhoneCall == true
-        let recapProvider = phoneCall && withPhoneRecap ? selectedProvider?.id : nil
+        let recapProvider = phoneCall && withPhoneRecap ? selectedProvider : nil
         if phoneCall, runningID == id { cancelModel() }
         stopPhoneTurnTracking()
         cancelLiveCards()
@@ -607,7 +620,7 @@ final class WorkspaceStore {
         return await flushCaptureChanges()
     }
 
-    private func queueMeetingReview(_ id: UUID, phoneRecapProvider: UUID?) {
+    private func queueMeetingReview(_ id: UUID, phoneRecapProvider: ProviderProfile?) {
         guard !isQuitting, let meeting = document.sessions.first(where: { $0.id == id }),
               meeting.kind == .meeting else { return }
         if meeting.meeting?.assistance?.isPhoneCall == true {
@@ -615,25 +628,26 @@ final class WorkspaceStore {
             guard let phoneRecapProvider, !meeting.segments.isEmpty else { return }
             Task {
                 await modelTask?.value
-                guard !isQuitting, selectedProvider?.id == phoneRecapProvider,
+                guard !isQuitting, selectedProvider == phoneRecapProvider,
                       let session = document.sessions.first(where: { $0.id == id }) else { return }
                 writeDebrief(for: session)
             }
             return
         }
-        guard !meeting.segments.isEmpty, selectedProvider != nil else { return }
+        guard !meeting.segments.isEmpty, let provider = selectedProvider else { return }
         let debrief = document.settings.autoDebrief == true
         let coach = document.settings.autoCoach == true
         guard debrief || coach else { return }
         Task {
             await modelTask?.value
-            guard !isQuitting, let session = document.sessions.first(where: { $0.id == id }) else { return }
-            if debrief {
+            guard !isQuitting, selectedProvider == provider, let session = document.sessions.first(where: { $0.id == id }) else { return }
+            if debrief && document.settings.autoDebrief == true {
                 writeDebrief(for: session)
                 await modelTask?.value
                 if error != nil { return }
             }
-            if coach, document.sessions.contains(where: { $0.id == id }) { reviewMeeting(session) }
+            if coach, selectedProvider == provider, document.settings.autoCoach == true,
+               document.sessions.contains(where: { $0.id == id }) { reviewMeeting(session) }
         }
     }
 
@@ -678,7 +692,7 @@ final class WorkspaceStore {
         let persona = preferences.personas?.first { $0.bundleID == destination?.bundleID }?.instructions ?? ""
         let translation = preferences.translationLanguage ?? ""
         var output = session.transcript
-        if !persona.isEmpty || !translation.isEmpty {
+        if preferences.pauseDictationAI != true && selectedProvider != nil && (!persona.isEmpty || !translation.isEmpty) {
             captureStatus = "Preparing dictation output…"
             do {
                 guard let profile = selectedProvider else { throw WorkspaceError("Choose a provider to apply translation or writing styles.") }
@@ -822,30 +836,38 @@ final class WorkspaceStore {
             throw WorkspaceError("Enter a name and model ID.")
         }
         try Keychain.write(key, for: profile.id)
+        if providerID == profile.id && selectedProvider != profile { resetAutomaticAI() }
+        if document.settings.providers.isEmpty { document.settings.aiDisabled = true }
         if let index = document.settings.providers.firstIndex(where: { $0.id == profile.id }) {
             document.settings.providers[index] = profile
         } else {
             document.settings.providers.append(profile)
         }
         providerID = profile.id
-        persist()
     }
 
     func saveChatGPTProfile(_ profile: ProviderProfile, select: Bool) {
-        guard profile.kind == .chatGPT else { return }
+        guard profile.kind == .chatGPT, AppEdition.allowsChatGPTPlan else { return }
         var saved = profile
         saved.endpoint = ProviderKind.chatGPT.baseURL
+        if !select && providerID == nil { document.settings.aiDisabled = true }
+        if providerID == saved.id && selectedProvider != saved { resetAutomaticAI() }
         if let index = document.settings.providers.firstIndex(where: { $0.id == saved.id }) {
             document.settings.providers[index] = saved
         } else { document.settings.providers.append(saved) }
-        if select { providerID = saved.id }
-        persist()
+        if select { providerID = saved.id } else { persist() }
     }
 
     func removeProvider(_ id: UUID) throws {
         try Keychain.write("", for: id)
+        LocalAIUsage.shared.setEnabled(false, for: id)
+        let active = providerID == id
+        if active {
+            resetAutomaticAI()
+            document.settings.preferredProviderID = nil
+            document.settings.aiDisabled = true
+        }
         document.settings.providers.removeAll { $0.id == id }
-        if providerID == id { providerID = document.settings.providers.first?.id }
         persist()
     }
 
@@ -1242,7 +1264,7 @@ final class WorkspaceStore {
                 let recovered = try LibraryFile.readBackup(url)
                 let confirmation = NSAlert()
                 confirmation.messageText = "Restore this library backup?"
-                confirmation.informativeText = "This backup contains \(recovered.sessions.count) sessions and the workspace settings from the backup. Restoring replaces the current library. Voxstead will keep a copy of the original file."
+                confirmation.informativeText = "This backup contains \(recovered.sessions.count) sessions and the workspace settings from the backup. Restoring replaces the current library. Voxstead keeps the original file. AI and tools will be off. Review connections in Settings and reenter credentials for new or changed destinations."
                 confirmation.addButton(withTitle: "Restore Backup")
                 confirmation.addButton(withTitle: "Cancel")
                 guard confirmation.runModal() == .alertFirstButtonReturn else { return }
@@ -1253,11 +1275,12 @@ final class WorkspaceStore {
         }
     }
 
-    func restoreLibrary(_ recovered: WorkspaceDocument) throws {
+    func restoreLibrary(_ backup: WorkspaceDocument) throws {
         guard canRestoreLibrary else {
             throw WorkspaceError("Finish the current activity and save pending changes before restoring a backup.")
         }
         libraryRevision += 1
+        let recovered = backup.preparedForRestore(existing: document.settings)
         let archive = try libraryWriter.restore(recovered, revision: libraryRevision)
         document = recovered
         error = nil
@@ -1271,8 +1294,6 @@ final class WorkspaceStore {
         transcriptJump = nil
         sessionSections.removeAll()
         navigation = WorkspaceNavigation(recovered.sessions.first.map { .session($0.id) } ?? .home)
-        providerID = recovered.settings.providers.first { $0.id == recovered.settings.preferredProviderID }?.id
-            ?? recovered.settings.providers.first?.id
         notify(archive == nil ? "Library restored" : "Library restored. Original kept in Library Recovery.")
     }
 

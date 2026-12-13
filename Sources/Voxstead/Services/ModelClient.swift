@@ -16,6 +16,7 @@ struct ToolInvocation: Sendable {
 struct ModelReply: Sendable {
     let text: String
     let calls: [ToolInvocation]
+    var usage = ResponseUsage()
 }
 
 // The thread keeps the provider's exact tool-call turn format until the answer is complete.
@@ -158,6 +159,12 @@ actor ModelClient {
     }
 
     private func send(system: String, tools: [ModelTool]) async throws -> ModelReply {
+        let reply = try await requestReply(system: system, tools: tools)
+        await LocalAIUsage.shared.record(reply.usage, for: profile.id)
+        return reply
+    }
+
+    private func requestReply(system: String, tools: [ModelTool]) async throws -> ModelReply {
         try Task.checkCancellation()
         guard !profile.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw WorkspaceError("Add a model ID in Settings.")
@@ -239,7 +246,8 @@ actor ModelClient {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw WorkspaceError("The provider returned an unexpected format.")
         }
-        let output = try anthropic ? parseAnthropic(object) : parseCompatible(object)
+        var output = try anthropic ? parseAnthropic(object) : parseCompatible(object)
+        output.usage.merge(object["usage"])
         if output.text.isEmpty && output.calls.isEmpty { throw WorkspaceError("The provider returned an empty response.") }
         return output
     }
@@ -302,7 +310,7 @@ actor ModelClient {
         guard (completed || (!anthropic && stream.receivedFinishReason)), !stream.text.isEmpty else {
             throw WorkspaceError("The provider interrupted the live reply.")
         }
-        return ModelReply(text: stream.text, calls: [])
+        return ModelReply(text: stream.text, calls: [], usage: stream.usage)
     }
 
     private func sendChatGPT(system: String, tools: [ModelTool]) async throws -> ModelReply {
@@ -360,7 +368,7 @@ actor ModelClient {
                     }.filter { $0["type"] as? String == "output_text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
                     guard !text.isEmpty || !calls.isEmpty else { throw WorkspaceError("ChatGPT returned an empty response.") }
                     messages += output
-                    return ModelReply(text: text, calls: calls)
+                    return ModelReply(text: text, calls: calls, usage: stream.usage)
                 }
             } else {
                 guard line.count < 4_194_304 else { throw WorkspaceError("The ChatGPT response was too large.") }

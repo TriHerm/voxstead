@@ -8,6 +8,8 @@ Do not create separate feature mazes or lock access to existing local transcript
 
 ## Current experience
 
+The 0.5.0 preview bundles a verified speech model and helper in release builds. It adds an explicit AI Off selection, per-connection opt-in usage counts, a reviewable support report, and a [DMG validation workflow](../qa/release-0.5.0.md). The local counters are incomplete whenever providers omit usage. They cannot enforce an allowance or determine a bill.
+
 Home offers dictation and meetings first. AI configuration is optional. Settings starts with an overview of recording, the default provider, and data handling. Provider endpoints live under Advanced. MCP is under Tools. The local OSS build includes a ChatGPT plan connection through OpenAI's official sign-in flow. It is separate from a Voxstead account. No managed entitlement, checkout, or upgrade button is shipped.
 
 The default provider persists across launches. Search combines session kind and transcript/title matching. Home shows the three latest sessions. Copy and export give transient confirmation, and removing provider credentials or tool connections requires confirmation.
@@ -36,7 +38,7 @@ Local tests and synthetic fixtures are engineering checks, not customer or reven
 
 The development app supports reusable preparation profiles, alternative reply tones, and opt-in style memory. Test those flows in the pilot with the first usable phrase as the latency milestone and the selected alternative as a separate quality signal.
 
-Set `VOXSTEAD_EDITION=managed`, `VOXSTEAD_BUILD_CONFIGURATION=release`, and `VOXSTEAD_SIGN_IDENTITY` to a Developer ID Application identity when creating a managed bundle with `script/build_and_run.sh --build-only`. That mode disables ChatGPT plan usage in the bundle and verifies the certificate. Apple notarization, installer and update testing, and the hosted service remain separate release steps.
+Set `VOXSTEAD_EDITION=managed`, `VOXSTEAD_BUILD_CONFIGURATION=release`, and `VOXSTEAD_SIGN_IDENTITY` to a Developer ID Application identity when creating a managed bundle with `script/build_and_run.sh --build-only`. That mode disables ChatGPT plan usage in the bundle and verifies the certificate. The separate packaging script supports Apple notarization. Confirmation with a real certificate, installer and update testing, and the hosted service remain open.
 
 
 ## Subscription model with ChatGPT connections

@@ -180,6 +180,9 @@ struct WorkspaceSettings: Codable, Sendable {
     var guideDismissed: Bool?
     var guideStep: Int?
     var preferredProviderID: UUID?
+    var aiDisabled: Bool?
+    var automaticReplyProviderID: UUID?
+    var pauseDictationAI: Bool?
     var locale = "en-US"
     var dictationLocale: String?
     var insertDictation: Bool?

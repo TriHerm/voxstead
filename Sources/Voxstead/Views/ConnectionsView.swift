@@ -57,41 +57,59 @@ struct ConnectionsView: View {
     private var general: some View {
         Form {
             Section("Your workspace") {
-                LabeledContent("Edition", value: "Open source · Bring your own AI")
-                Text("Dictation and transcripts run on your Mac. An AI provider adds answers, summaries, and coaching.")
-                    .foregroundStyle(.secondary)
+                LabeledContent("Edition", value: AppEdition.current.title)
+                LabeledContent("Automatic dictation", value: WhisperEngine.installed == nil
+                               ? "Unavailable" : (WhisperEngine.bundled ? "Included · 148 MB" : "Installed"))
                 Button("Configure recording and languages") { store.settingsPage = .recording }
             }
-            Section("AI connection") {
-                if store.document.settings.providers.isEmpty {
-                    Text("No AI provider configured. You can still dictate and transcribe.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Picker("Default provider", selection: $store.providerID) {
-                        ForEach(store.document.settings.providers) { profile in
-                            Text(profile.name).tag(Optional(profile.id))
-                        }
-                    }
-                    .disabled(store.runningID != nil)
-                    Text("This choice is remembered for your next session.").font(.caption).foregroundStyle(.secondary)
-                }
+            Section("AI and usage") {
+                providerChoice
                 Button("Manage AI providers") { store.settingsPage = .providers }
+            }
+            if let provider = store.selectedProvider {
+                Section("Usage on this Mac") {
+                    UsageSummaryView(provider: provider)
+                }
             }
             Section("Your data") {
                 Label("Transcripts are saved on this Mac", systemImage: "internaldrive")
-                Text("AI features send relevant text to the provider you choose. Tools ask for your approval before each call. Export any session as Markdown from its menu.")
+                Text("AI features share relevant text with the provider you choose. Tools ask before each call. Backups include transcripts, notes and settings. Keep them private.")
                     .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Button("Back Up Library…") { store.backUpLibrary() }
+                    Button("Show in Finder") { store.revealLibrary() }
+                }
             }
-            Section("Voxstead · TriHerm Labs") {
-                Text("A managed subscription is planned for people who prefer built-in AI and simpler setup. It is not available in this build. No subscription is required to use this edition.")
-                    .font(.callout).foregroundStyle(.secondary)
+            Section("Support") {
+                SupportDetailsView(store: store)
             }
         }
         .formStyle(.grouped)
     }
 
+    @ViewBuilder private var providerChoice: some View {
+        if !store.availableProviders.isEmpty {
+            ProviderPicker(store: store)
+        }
+        if let provider = store.selectedProvider {
+            Text(provider.usageDescription).font(.callout).foregroundStyle(.secondary)
+            if store.document.settings.pauseDictationAI == true && store.document.settings.hasDictationAI {
+                Button("Review paused dictation styles and translation") { store.settingsPage = .personalize }
+            }
+            if provider.kind == .chatGPT { Link("Manage usage", destination: ChatGPTConnection.usageURL) }
+        } else {
+            Text("AI is off. You can still dictate, follow captions and export your sessions.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if store.availableProviders.count != store.document.settings.providers.count {
+            Text("Saved ChatGPT plans are available in the open-source edition only.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private var providers: some View {
         VStack(alignment: .leading, spacing: 12) {
+            providerChoice
             if ChatGPTConnectionView.available {
                 Button("Continue with ChatGPT") {
                     editor = .provider(ProviderProfile(kind: .chatGPT, name: "ChatGPT", endpoint: ProviderKind.chatGPT.baseURL))
@@ -99,11 +117,11 @@ struct ConnectionsView: View {
                 Text("Use your eligible ChatGPT plan, or connect an API provider below.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if store.document.settings.providers.isEmpty {
+            if store.availableProviders.isEmpty {
                 ContentUnavailableView("Add AI when you need it", systemImage: "point.3.connected.trianglepath.dotted",
                                        description: Text("Connect an API provider or local model for summaries, answers, and coaching. API usage is billed by your provider."))
             } else {
-                List(store.document.settings.providers) { profile in
+                List(store.availableProviders) { profile in
                     Button { editor = .provider(profile) } label: {
                         HStack {
                             Label {
@@ -113,6 +131,9 @@ struct ConnectionsView: View {
                                 }
                             } icon: { Image(systemName: "point.3.connected.trianglepath.dotted") }
                             Spacer()
+                            if store.providerID == profile.id {
+                                Label("Selected", systemImage: "checkmark").foregroundStyle(Color.accentColor)
+                            }
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
@@ -185,13 +206,14 @@ struct ConnectionsView: View {
                         .disabled(WhisperEngine.installed == nil && store.dictationLanguage != "auto")
                     ForEach(dictationLocales, id: \.self) { locale in Text(languageName(locale)).tag(locale) }
                 }
-                if WhisperEngine.installed == nil {
-                    Text("Automatic detection is not installed. Choose a language below to use on-device dictation.")
+                if WhisperEngine.installed != nil {
+                    Text("Whisper detects the language of each dictation or imported file on this Mac. Choose a specific language to use Apple speech recognition.")
                         .font(.caption).foregroundStyle(.secondary)
-                    DisclosureGroup("Developer setup") {
-                        Text("Run script/setup_dictation.sh from the source project to install automatic language detection.")
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
+                } else {
+                    Text(WhisperEngine.bundled
+                         ? "Automatic detection is unavailable. Choose a language or reinstall Voxstead to restore the speech model."
+                         : "Choose a language for on-device dictation. Release builds include automatic detection.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("Insert dictated text at the cursor", isOn: Binding(
                     get: { settings.insertDictation == true },
@@ -229,6 +251,7 @@ struct ConnectionsView: View {
                     get: { settings.autoDebrief == true },
                     set: { value in store.updateSettings { $0.autoDebrief = value } }
                 ))
+                .disabled(store.selectedProvider == nil)
                 Text("Automatic debriefs send transcript excerpts to the selected provider.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -285,6 +308,7 @@ private struct ProviderEditor: View {
                     ))
                     .help("If supported, Ollama starts writing the reply sooner. Other AI actions use the model’s default.")
                 }
+                Text(cleanProfile.usageDescription).font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Advanced") {
                     TextField("Display name", text: $profile.name)
                     TextField("API base URL", text: $profile.endpoint)
@@ -301,7 +325,7 @@ private struct ProviderEditor: View {
                     .disabled(test != nil || cleanProfile.model.isEmpty || cleanProfile.endpoint.isEmpty || (profile.kind.requiresKey && cleanKey.isEmpty))
                     .help("Send a short test query without your transcript.")
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
+                Button("Save and use") {
                     do {
                         try store.saveProvider(cleanProfile, key: cleanKey)
                         dismiss()
@@ -312,7 +336,7 @@ private struct ProviderEditor: View {
             }
         }
         .padding(22)
-        .frame(width: 540, height: 500)
+        .frame(width: 560, height: 525)
         .sheet(isPresented: $browsingModels) {
             ModelBrowser(profile: cleanProfile, key: cleanKey) { profile.model = $0 }
         }

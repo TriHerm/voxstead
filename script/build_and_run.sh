@@ -17,6 +17,10 @@ edition="${VOXSTEAD_EDITION:-oss}"
 case "$edition" in
   oss) ;;
   managed)
+    if [[ "$configuration" != release ]]; then
+      echo 'Managed builds require VOXSTEAD_BUILD_CONFIGURATION=release.' >&2
+      exit 1
+    fi
     if [[ -z "${VOXSTEAD_SIGN_IDENTITY:-}" ]]; then
       printf 'Managed builds require a Developer ID signing identity in VOXSTEAD_SIGN_IDENTITY.\n' >&2
       exit 1
@@ -35,6 +39,7 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$binary" "$bundle/Contents/MacOS/Voxstead"
 cp "$root/script/Info.plist" "$bundle/Contents/Info.plist"
 if [[ "$edition" == managed ]]; then
+  /usr/libexec/PlistBuddy -c 'Set :VoxsteadEdition managed' "$bundle/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :VoxsteadAllowsChatGPTPlan false' "$bundle/Contents/Info.plist"
 fi
 cp "$root/Assets/Voxstead.icns" "$bundle/Contents/Resources/"
@@ -50,12 +55,25 @@ for dependency in "$root"/.build/checkouts/*; do
   done
 done
 cp -R "$root/.build/checkouts/FluidAudio/ThirdPartyLicenses" "$licenses/FluidAudio/"
-if [[ -n "${VOXSTEAD_SIGN_IDENTITY:-}" ]]; then
-  /usr/bin/codesign --force --options runtime --timestamp --sign "$VOXSTEAD_SIGN_IDENTITY" "$bundle"
-else
-  /usr/bin/codesign --force --sign - "$bundle"
+sign_code() {
+  if [[ -n "${VOXSTEAD_SIGN_IDENTITY:-}" ]]; then
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$VOXSTEAD_SIGN_IDENTITY" "$1"
+  else
+    /usr/bin/codesign --force --sign - "$1"
+  fi
+  /usr/bin/codesign --verify --strict "$1"
+}
+if [[ "$configuration" == release || "${VOXSTEAD_BUNDLE_SPEECH:-0}" == 1 ]]; then
+  speech="$stage/Speech"
+  "$root/script/setup_dictation.sh" --bundle "$speech"
+  helper="$bundle/Contents/MacOS/whisper-cli-v1.9.5"
+  install -m 755 "$speech/whisper-cli-v1.9.5" "$helper"
+  install -m 644 "$speech/ggml-base.bin" "$bundle/Contents/Resources/"
+  install -m 644 "$speech/"*.txt "$licenses/"
+  /usr/libexec/PlistBuddy -c 'Set :VoxsteadIncludesWhisper true' "$bundle/Contents/Info.plist"
+  sign_code "$helper"
 fi
-/usr/bin/codesign --verify --strict "$bundle"
+sign_code "$bundle"
 if [[ "$edition" == managed ]]; then
   signature_details="$(/usr/bin/codesign -dv --verbose=4 "$bundle" 2>&1)"
   if [[ "$signature_details" != *"Authority=Developer ID Application:"* ]]; then
